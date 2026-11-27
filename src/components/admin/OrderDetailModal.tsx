@@ -203,8 +203,8 @@ function OrderDetailBody({
             <dd>
               {delivery ? `${delivery.street}, ${delivery.number}${delivery.complement ? ` · ${delivery.complement}` : ""} · ${delivery.city}/${delivery.state} · CEP ${formatZip(delivery.zip)}`
                 : detail.shippingCents > 0
-                ? currency(detail.shippingCents / 100)
-                : sandbox ? "Endereço não registrado" : "A combinar"}
+                ? `${currency(detail.shippingCents / 100)}${detail.shippingLabel ? ` · ${detail.shippingLabel}` : ""}`
+                : detail.shippingLabel || (sandbox ? "Endereço não registrado" : "Sem frete cobrado")}
             </dd>
           </div>
           {detail.discountCents > 0 && (
@@ -227,7 +227,7 @@ function OrderDetailBody({
             <FormField
               id="order-status-reason"
               label="Motivo da alteração (opcional)"
-              placeholder="Ex.: Confirmação simulada em sandbox"
+              placeholder="Descreva o motivo operacional da alteração"
               value={reason}
               onChange={(event) => setReason(event.target.value)}
             />

@@ -47,9 +47,11 @@ export function ProductDetails({ product }: { product: Product }) {
             ))}
           </div>
         )}
-        <small>
-          Imagens de referência. Consulte variações disponíveis.
-        </small>
+        {gallery.length > 0 && (
+          <small>
+            Fotos do produto. As tonalidades podem variar conforme a tela.
+          </small>
+        )}
       </div>
       <div className="product-description">
         <p className="eyebrow">
@@ -97,7 +99,7 @@ export function ProductDetails({ product }: { product: Product }) {
           </small>
         )}
         <p className="product-note">
-          <Package size={16} aria-hidden="true" /> Entrega a combinar.
+          <Package size={16} aria-hidden="true" /> Condições de entrega e retirada exibidas no checkout.
         </p>
         <details open>
           <summary>Sobre este essencial</summary>

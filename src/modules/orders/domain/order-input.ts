@@ -63,6 +63,8 @@ export function createOrderInput(value: unknown): CreateOrderInput {
     "customerLabel",
     "channel",
     "paymentMethod",
+    "shippingMethod",
+    "shippingState",
     "shippingCents",
     "discountCents",
     "idempotencyKey",
@@ -89,8 +91,22 @@ export function createOrderInput(value: unknown): CreateOrderInput {
       : textInput(input.customerAccountId, 80);
   const customerLabel =
     input.customerLabel === undefined || input.customerLabel === ""
-      ? "Pedido demonstrativo"
+      ? "Pedido"
       : textInput(input.customerLabel, 120);
+  const shippingMethod =
+    input.shippingMethod === undefined || input.shippingMethod === ""
+      ? undefined
+      : input.shippingMethod === "delivery" || input.shippingMethod === "pickup"
+        ? input.shippingMethod
+        : invalid();
+  const shippingState =
+    input.shippingState === undefined || input.shippingState === ""
+      ? undefined
+      : (() => {
+          const uf = textInput(input.shippingState, 2).toUpperCase();
+          if (!/^[A-Z]{2}$/.test(uf)) invalid();
+          return uf;
+        })();
   const shippingCents = input.shippingCents === undefined ? 0 : integerInput(input.shippingCents);
   const discountCents = input.discountCents === undefined ? 0 : integerInput(input.discountCents);
   const idempotencyKey = parseIdempotencyKey(input.idempotencyKey);
@@ -100,6 +116,8 @@ export function createOrderInput(value: unknown): CreateOrderInput {
     customerLabel,
     channel: input.channel as OrderChannel,
     paymentMethod: input.paymentMethod as OrderPaymentMethod,
+    ...(shippingMethod ? { shippingMethod } : {}),
+    ...(shippingState ? { shippingState } : {}),
     shippingCents,
     discountCents,
     ...(idempotencyKey ? { idempotencyKey } : {}),

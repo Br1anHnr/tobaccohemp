@@ -7,7 +7,7 @@ import { ensureSchema } from "@/shared/server/migrate";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request?: NextRequest) {
+export async function GET(request: NextRequest) {
   const headers = { "Cache-Control": "no-store", Vary: "Cookie" };
   if (sandboxEnabled()) {
     return NextResponse.json(
@@ -16,8 +16,8 @@ export async function GET(request?: NextRequest) {
     );
   }
   if (isProductionAdminSandbox()) {
-    const customerToken = request?.cookies.get(customerSessionCookie)?.value;
-    const adminToken = request?.cookies.get(sessionCookie)?.value;
+    const customerToken = request.cookies.get(customerSessionCookie)?.value;
+    const adminToken = request.cookies.get(sessionCookie)?.value;
     if (customerToken || adminToken) {
       try {
         await ensureSchema();

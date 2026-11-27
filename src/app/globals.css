@@ -362,6 +362,40 @@ main:focus {
   position: absolute;
   inset: 0 0 0 26%;
 }
+.hero-photo--editorial {
+  inset: 0;
+}
+.editorial-backdrop {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 74% 38%, rgba(212, 168, 83, 0.16), transparent 46%),
+    radial-gradient(circle at 86% 78%, rgba(212, 168, 83, 0.08), transparent 42%),
+    linear-gradient(120deg, #0b0a09 0%, #141210 55%, #0d0c0a 100%);
+}
+.editorial-backdrop--banner {
+  background:
+    radial-gradient(circle at 82% 50%, rgba(212, 168, 83, 0.14), transparent 52%),
+    linear-gradient(110deg, #0b0a09 0%, #161310 62%, #110f0d 100%);
+}
+.editorial-photo--brand {
+  border: 1px solid var(--border);
+  background:
+    radial-gradient(circle at 50% 42%, rgba(212, 168, 83, 0.12), transparent 62%),
+    var(--surface);
+  display: grid;
+  place-items: center;
+}
+.editorial-brand-frame {
+  display: grid;
+  place-items: center;
+  padding: 36px;
+}
+.editorial-brand-frame img {
+  width: min(260px, 70%);
+  height: auto;
+  object-fit: contain;
+}
 .hero-photo img {
   object-fit: cover;
   object-position: center 55%;

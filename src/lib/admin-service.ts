@@ -26,10 +26,10 @@ async function request<T>(path: string, options: RequestInit = {}, expire = true
       window.dispatchEvent(new Event(sessionExpiredEvent));
     }
     throw new AdminApiError(response.status,
-      typeof body?.error?.message === "string" ? body.error.message : "Não foi possível acessar o backend local.");
+      typeof body?.error?.message === "string" ? body.error.message : "Não foi possível acessar o servidor.");
   }
   if (!body || typeof body !== "object" || !("data" in body)) {
-    throw new AdminApiError(502, "Resposta inválida do backend local.");
+    throw new AdminApiError(502, "Resposta inválida do servidor.");
   }
   return (body as DataResponse<T>).data;
 }
@@ -50,11 +50,20 @@ export async function logoutAdmin() {
 
 export async function fetchCustomers(): Promise<Customer[]> {
   const rows = await request<WireCustomer[]>(adminEndpoints.customers);
-  return rows.map(row => ({
-    id: row.id, name: row.name, email: row.email, joinedAt: row.createdAt,
-    status: row.status === "active" ? "ativo" : "inativo",
-    city: "Não informado", phone: "—", orders: null, spent: null,
-  }));
+  return rows.map(row => {
+    const cityLabel = [row.city, row.state].filter(Boolean).join(" / ");
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      joinedAt: row.createdAt,
+      status: row.status === "active" ? "ativo" : "inativo",
+      city: cityLabel || "Não informada",
+      phone: row.phone || "",
+      orders: typeof row.ordersCount === "number" ? row.ordersCount : 0,
+      spent: typeof row.totalSpentCents === "number" ? row.totalSpentCents / 100 : 0,
+    };
+  });
 }
 
 export async function fetchProducts(): Promise<AdminProduct[]> {
@@ -118,7 +127,8 @@ export const createCategory = (input: CategoryInput) =>
     body: JSON.stringify(input),
   });
 
-export const fetchOrders = () => request<Order[]>(adminEndpoints.orders);
+export const fetchOrders = (environment: "commercial" | "sandbox" = "commercial") =>
+  request<Order[]>(`${adminEndpoints.orders}?environment=${encodeURIComponent(environment)}`);
 
 export const fetchOrderDetail = (id: string) =>
   request<OrderDetail>(`${adminEndpoints.orders}/${encodeURIComponent(id)}`);
@@ -175,6 +185,7 @@ export async function replaceProductImage(productId: string, imageId: string, fi
   );
   return { id: image.id, url: image.url, alt: image.alt, position: image.position };
 }
+
 export async function fetchDashboard(environment: "commercial" | "sandbox", period: string, interval: string) {
   const query = new URLSearchParams({ environment, period, interval });
   return request<OperationsDashboardMetrics>(`${adminEndpoints.dashboard}?${query}`);

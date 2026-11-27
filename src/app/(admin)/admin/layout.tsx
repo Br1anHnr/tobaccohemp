@@ -9,8 +9,21 @@ export const metadata: Metadata = {
   title: "Painel administrativo",
 };
 
+function resolveEnvironmentLabel(): string {
+  if (process.env.VERCEL_ENV === "preview") return "Homologação";
+  if (process.env.VERCEL_ENV === "production") return "Produção";
+  return "Ambiente local";
+}
+
 export default function AdminLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
-  return <AdminShell sandboxEnabled={sandboxEnabled() || adminSandboxEnabled()}>{children}</AdminShell>;
+  return (
+    <AdminShell
+      sandboxEnabled={sandboxEnabled() || adminSandboxEnabled()}
+      environmentLabel={resolveEnvironmentLabel()}
+    >
+      {children}
+    </AdminShell>
+  );
 }

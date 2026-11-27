@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   CheckCircle2,
   CircleDollarSign,
@@ -17,11 +17,12 @@ import {
   ORDER_STATUS_LABEL,
 } from "@/modules/orders/domain/order-status";
 import { ORDER_STATUSES, type Order } from "@/shared/contracts/orders";
+import { Button } from "@/components/ui/Button";
+import { useAdminSession } from "./AdminSessionContext";
 import { DataTable, type Column, type Filter } from "./DataTable";
 import { StatusBadge } from "./Badge";
 import { KpiCard } from "./KpiCard";
 import { OrderDetailModal } from "./OrderDetailModal";
-import { OrderFormModal } from "./OrderFormModal";
 
 const dateFormat = new Intl.DateTimeFormat("pt-BR", {
   dateStyle: "short",
@@ -52,23 +53,32 @@ const filters: Filter<Order>[] = [
 ];
 
 export function OrdersTable() {
-  const { status, data, retry, fail } = useResource(fetchOrders);
+  const { user, sandboxEnabled } = useAdminSession();
+  const canSwitchSandbox = sandboxEnabled && user?.role === "admin";
+  const [environment, setEnvironment] = useState<"commercial" | "sandbox">("commercial");
+  const activeEnvironment = canSwitchSandbox ? environment : "commercial";
+  const sandbox = activeEnvironment === "sandbox";
+
+  const fetcher = useCallback(
+    () => fetchOrders(activeEnvironment),
+    [activeEnvironment],
+  );
+  const { status, data, retry } = useResource(fetcher);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
 
   const rows = useMemo(() => data ?? [], [data]);
 
   const summary = useMemo(() => {
     const pending = rows.filter((o) => o.status === "pending_payment").length;
     const paid = rows.filter((o) => o.status === "paid").length;
-    const volumeCents = rows
-      .filter((o) => o.status === "paid" || o.status === "pending_payment")
+    const confirmedCents = rows
+      .filter((o) => o.status === "paid")
       .reduce((acc, o) => acc + o.totalCents, 0);
     return {
       total: rows.length,
       pending,
       paid,
-      volumeCents,
+      confirmedCents,
     };
   }, [rows]);
 
@@ -135,10 +145,37 @@ export function OrdersTable() {
     },
   ];
 
-  const hint = "Pedidos demonstrativos — sem cobranças reais";
+  const hint = sandbox
+    ? "Asaas Sandbox · banco isolado, sem receita comercial"
+    : "Operação comercial no ambiente selecionado";
 
   return (
     <>
+      {canSwitchSandbox && (
+        <div className="order-actions-row" role="group" aria-label="Ambiente de pedidos">
+          <Button
+            variant={sandbox ? "secondary" : "primary"}
+            aria-pressed={!sandbox}
+            onClick={() => {
+              setSelectedOrderId(null);
+              setEnvironment("commercial");
+            }}
+          >
+            Operação comercial
+          </Button>
+          <Button
+            variant={sandbox ? "primary" : "secondary"}
+            aria-pressed={sandbox}
+            onClick={() => {
+              setSelectedOrderId(null);
+              setEnvironment("sandbox");
+            }}
+          >
+            Ambiente de testes (Sandbox)
+          </Button>
+        </div>
+      )}
+
       <section className="kpi-grid orders-kpi-grid" aria-label="Resumo de pedidos">
         <KpiCard
           label="Pedidos registrados"
@@ -157,7 +194,7 @@ export function OrdersTable() {
           icon={<Clock size={20} aria-hidden="true" />}
         />
         <KpiCard
-          label="Pagos (demo)"
+          label="Pagos"
           value={String(summary.paid)}
           delta={null}
           direction="up"
@@ -165,8 +202,8 @@ export function OrdersTable() {
           icon={<CheckCircle2 size={20} aria-hidden="true" />}
         />
         <KpiCard
-          label="Volume demonstrativo"
-          value={currency(summary.volumeCents / 100)}
+          label={sandbox ? "Receita de teste confirmada" : "Receita confirmada"}
+          value={currency(summary.confirmedCents / 100)}
           delta={null}
           direction="up"
           hint={hint}
@@ -174,39 +211,28 @@ export function OrdersTable() {
         />
       </section>
 
-      <div className="admin-table-actions orders-table-actions">
-        <button
-          type="button"
-          className="button button-primary"
-          onClick={() => setCreateOpen(true)}
-        >
-          Novo pedido demo
-        </button>
-      </div>
-
       <DataTable<Order>
         columns={columns}
         rows={rows}
         filters={filters}
-        searchPlaceholder="Buscar por número, referência ou identificação"
-        caption="Lista de pedidos demonstrativos"
+        searchPlaceholder="Buscar por número, referência ou cliente"
+        caption={sandbox ? "Lista de pedidos do Asaas Sandbox" : "Lista de pedidos comerciais"}
         status={status}
         onRetry={retry}
-        onSimulateError={fail}
-        emptyTitle="Nenhum pedido registrado."
-        emptyText="Crie um pedido demonstrativo ou ajuste os filtros para visualizar itens, valores e histórico."
+        emptyTitle={sandbox ? "Nenhum pedido Sandbox registrado." : "Nenhum pedido comercial registrado."}
+        emptyText={
+          sandbox
+            ? "Os pedidos sintéticos criados no Asaas Sandbox aparecerão aqui."
+            : "Os pedidos confirmados da operação comercial aparecerão aqui assim que o checkout comercial for habilitado."
+        }
+        footerNote={sandbox ? "Ambiente de testes isolado (Asaas Sandbox)." : undefined}
       />
 
       <OrderDetailModal
         orderId={selectedOrderId}
         onClose={() => setSelectedOrderId(null)}
         onUpdated={retry}
-      />
-
-      <OrderFormModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onCreated={retry}
+        sandbox={sandbox}
       />
     </>
   );

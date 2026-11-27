@@ -3,12 +3,32 @@ import { startTransition, useMemo, useOptimistic, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Search, SlidersHorizontal, X } from "lucide-react";
 import { useCatalog } from "@/store/catalog-store";
+import type { StorefrontCatalogStatus } from "@/lib/storefront";
+import type { Product } from "@/types/product";
+import type { Category } from "@/types/category";
 import { currency } from "@/lib/currency";
 import { normalize } from "@/lib/utils";
+import { ButtonLink } from "@/components/ui/Button";
 import { ProductGrid } from "./ProductGrid";
-export function Catalog({ categorySlug }: { categorySlug?: string }) {
-  const products = useCatalog((s) => s.products);
-  const categories = useCatalog((s) => s.categories);
+
+export function Catalog({
+  categorySlug,
+  initialProducts,
+  initialCategories,
+  initialStatus,
+}: {
+  categorySlug?: string;
+  initialProducts?: Product[];
+  initialCategories?: Category[];
+  initialStatus?: StorefrontCatalogStatus;
+}) {
+  const storeHydrated = useCatalog((s) => s.hydrated);
+  const storeProducts = useCatalog((s) => s.products);
+  const storeCategories = useCatalog((s) => s.categories);
+  const storeStatus = useCatalog((s) => s.status);
+  const products = storeHydrated || !initialProducts ? storeProducts : initialProducts;
+  const categories = storeHydrated || !initialCategories ? storeCategories : initialCategories;
+  const catalogStatus = storeHydrated || !initialStatus ? storeStatus : initialStatus;
   const brands = [...new Set(products.map((p) => p.brand))];
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -51,6 +71,7 @@ export function Catalog({ categorySlug }: { categorySlug?: string }) {
       });
     });
   };
+
   const activeFilters = [
     ...(!categorySlug && category
       ? [
@@ -124,6 +145,35 @@ export function Catalog({ categorySlug }: { categorySlug?: string }) {
         ),
     [category, brand, onlyNew, maxPrice, sort, needle, products],
   );
+
+  if (catalogStatus === "error") {
+    return (
+      <div className="empty-state compact" role="alert">
+        <h2>Catálogo temporariamente indisponível.</h2>
+        <p>Não foi possível carregar os produtos do banco de dados no momento. Tente novamente em instantes.</p>
+        <button
+          type="button"
+          className="button button-secondary"
+          onClick={() => router.refresh()}
+        >
+          Tentar novamente
+        </button>
+      </div>
+    );
+  }
+
+  if (products.length === 0) {
+    return (
+      <div className="empty-state compact">
+        <h2>Catálogo em preparação.</h2>
+        <p>Ainda não há produtos publicados na vitrine. Novos acessórios aparecerão aqui assim que cadastrados pela loja.</p>
+        <ButtonLink href="/contato" variant="secondary">
+          Falar com a loja
+        </ButtonLink>
+      </div>
+    );
+  }
+
   return (
     <div className="catalog">
       <div className="catalog-toolbar">
@@ -276,7 +326,7 @@ export function Catalog({ categorySlug }: { categorySlug?: string }) {
               </h2>
               <p>
                 {query
-                  ? "Revise a grafia ou tente termos como “case” ou “bandeja”."
+                  ? "Revise a grafia ou tente outro termo do catálogo."
                   : "Experimente outra categoria ou ajuste os filtros."}
               </p>
               <button

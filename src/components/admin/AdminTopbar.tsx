@@ -8,9 +8,11 @@ import { logoutAdmin } from "@/lib/admin-service";
 
 export function AdminTopbar({
   section,
+  environmentLabel = "Operação",
   onMenu,
 }: {
   section: string;
+  environmentLabel?: string;
   onMenu: () => void;
 }) {
   const router = useRouter();
@@ -33,7 +35,7 @@ export function AdminTopbar({
         <Menu size={22} aria-hidden="true" />
       </button>
       <span className="admin-topbar__title">{section}</span>
-      <span className="demo-chip">Dados demonstrativos</span>
+      <span className="demo-chip">{environmentLabel}</span>
       <button type="button" className="text-link" disabled={pending} onClick={logout}>{pending ? "Saindo…" : "Sair"}</button>
       {error && <span role="alert">{error}</span>}
       <Link href="/" className="text-link">

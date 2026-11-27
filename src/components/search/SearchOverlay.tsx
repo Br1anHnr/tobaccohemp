@@ -9,15 +9,18 @@ import { normalize } from "@/lib/utils";
 import { currency } from "@/lib/currency";
 import { useCart } from "@/store/cart-store";
 import { Modal } from "@/components/ui/Modal";
-const suggestions = ["Case", "Bolsa", "Bandeja", "Organizador", "Kit"];
+
 export function SearchOverlay() {
   const router = useRouter();
   const overlay = useCart((s) => s.overlay);
   const open = useCart((s) => s.setOverlay);
   const products = useCatalog((s) => s.products);
+  const categories = useCatalog((s) => s.categories);
+  const catalogStatus = useCatalog((s) => s.status);
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
@@ -34,6 +37,8 @@ export function SearchOverlay() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [open]);
+
+  const suggestions = categories.slice(0, 5).map((category) => category.name);
   const trimmed = query.trim();
   const allMatches = products.filter((p) =>
     normalize([p.name, p.brand, p.category, ...p.tags].join(" ")).includes(
@@ -41,6 +46,7 @@ export function SearchOverlay() {
     ),
   );
   const results = allMatches.slice(0, 8);
+
   return (
     <Modal
       open={overlay === "search"}
@@ -84,7 +90,7 @@ export function SearchOverlay() {
           </button>
         )}
       </label>
-      {!trimmed && (
+      {!trimmed && suggestions.length > 0 && (
         <div className="search-suggestions" aria-label="Sugestões de busca">
           {suggestions.map((term) => (
             <button
@@ -101,11 +107,15 @@ export function SearchOverlay() {
         </div>
       )}
       <p className="search-count" role="status">
-        {trimmed
-          ? allMatches.length > results.length
-            ? `Mostrando ${results.length} de ${allMatches.length} resultados`
-            : `${allMatches.length} ${allMatches.length === 1 ? "resultado" : "resultados"}`
-          : "Explore nossa seleção"}
+        {catalogStatus === "error"
+          ? "Catálogo temporariamente indisponível."
+          : products.length === 0
+            ? "Catálogo em preparação."
+            : trimmed
+              ? allMatches.length > results.length
+                ? `Mostrando ${results.length} de ${allMatches.length} resultados`
+                : `${allMatches.length} ${allMatches.length === 1 ? "resultado" : "resultados"}`
+              : "Explore nossa seleção"}
       </p>
       <div
         className="search-results"
@@ -148,7 +158,11 @@ export function SearchOverlay() {
         ))}
         {!results.length && (
           <p className="search-empty">
-            Nenhum produto encontrado. Tente “case”, “bolsa” ou “bandeja”.
+            {catalogStatus === "error"
+              ? "Não foi possível consultar o catálogo agora."
+              : products.length === 0
+                ? "Nenhum produto publicado no catálogo no momento."
+                : "Nenhum produto encontrado. Tente outro termo do catálogo."}
           </p>
         )}
       </div>

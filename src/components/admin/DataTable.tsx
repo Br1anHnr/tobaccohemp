@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, Search, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Search } from "lucide-react";
 import { normalize } from "@/lib/utils";
 import type { ResourceStatus } from "@/lib/use-resource";
 import { EmptyState, ErrorState, LoadingState } from "./TableStates";
@@ -33,9 +33,9 @@ export function DataTable<T extends { id: string }>({
   caption,
   status,
   onRetry,
-  onSimulateError,
   emptyTitle,
   emptyText,
+  footerNote,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -44,9 +44,10 @@ export function DataTable<T extends { id: string }>({
   caption: string;
   status: ResourceStatus;
   onRetry: () => void;
-  onSimulateError: () => void;
+  onSimulateError?: () => void;
   emptyTitle: string;
   emptyText: string;
+  footerNote?: string;
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
@@ -141,18 +142,6 @@ export function DataTable<T extends { id: string }>({
             </select>
           </div>
         ))}
-
-        {status === "success" && (
-          <button
-            type="button"
-            className="text-link"
-            onClick={onSimulateError}
-            aria-label="Simular falha de carregamento"
-          >
-            <TriangleAlert size={14} aria-hidden="true" />
-            Simular falha
-          </button>
-        )}
       </div>
 
       {status === "loading" && <LoadingState />}
@@ -226,7 +215,7 @@ export function DataTable<T extends { id: string }>({
       {status === "success" && (
         <div className="table-footer">
           <span>{resultLabel}</span>
-          <span>Dados fictícios para demonstração.</span>
+          {footerNote && <span>{footerNote}</span>}
         </div>
       )}
     </div>

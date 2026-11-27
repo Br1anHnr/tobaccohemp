@@ -4,6 +4,11 @@ export interface Customer {
   id: string;
   name: string;
   email: string;
+  phone: string;
+  city: string;
+  state: string;
+  ordersCount: number;
+  totalSpentCents: number;
   status: CustomerStatus;
   createdAt: string;
 }

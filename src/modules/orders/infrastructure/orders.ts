@@ -27,6 +27,7 @@ import { evaluateOrderEligibility, ONLINE_COMMERCE_POLICY } from "../domain/elig
 import { createOrderInput, updateOrderStatusInput } from "../domain/order-input";
 import { assertOrderTransition, ORDER_STATUS_LABEL } from "../domain/order-status";
 import { getPaymentProvider } from "../domain/payment-provider";
+import { quoteShipping } from "../domain/shipping";
 
 const DEMO_EXPIRATION_MS = 30 * 60 * 1000;
 
@@ -91,9 +92,11 @@ function parseMetadata(value: unknown): Record<string, unknown> | undefined {
 function buildRequestFingerprint(input: CreateOrderInput): string {
   const canonical = {
     customerAccountId: input.customerAccountId ?? null,
-    customerLabel: input.customerLabel ?? "Pedido demonstrativo",
+    customerLabel: input.customerLabel ?? "Pedido",
     channel: input.channel,
     paymentMethod: input.paymentMethod,
+    shippingMethod: input.shippingMethod ?? "",
+    shippingState: input.shippingState ?? "",
     shippingCents: input.shippingCents ?? 0,
     discountCents: input.discountCents ?? 0,
     items: [...input.items]
@@ -127,6 +130,8 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     checkoutUrl: row.checkout_url === null ? null : String(row.checkout_url),
     subtotalCents: Number(row.subtotal_cents),
     shippingCents: Number(row.shipping_cents),
+    shippingMethod: row.shipping_method ? String(row.shipping_method) : "",
+    shippingLabel: row.shipping_label ? String(row.shipping_label) : "",
     discountCents: Number(row.discount_cents),
     totalCents: Number(row.total_cents),
     currency: "BRL",
@@ -177,15 +182,32 @@ function mapHistoryRow(row: Record<string, unknown>): OrderStatusHistoryEntry {
   };
 }
 
-export async function listOrders(db: Db = pool()): Promise<Order[]> {
+export type OrderScope = "commercial" | "sandbox" | "demo" | "all";
+
+function scopeWhereClause(scope: OrderScope, alias = "o"): string {
+  if (scope === "commercial") {
+    return `WHERE NOT ${alias}.is_demo AND NOT EXISTS (SELECT 1 FROM asaas_sandbox_attempts a WHERE a.order_id = ${alias}.id)`;
+  }
+  if (scope === "sandbox") {
+    return `WHERE ${alias}.payment_provider = 'asaas' AND NOT ${alias}.is_demo AND EXISTS (SELECT 1 FROM asaas_sandbox_attempts a WHERE a.order_id = ${alias}.id)`;
+  }
+  if (scope === "demo") {
+    return `WHERE ${alias}.is_demo = true AND ${alias}.payment_provider = 'demo'`;
+  }
+  return "";
+}
+
+export async function listOrders(scope: OrderScope = "commercial", db: Db = pool()): Promise<Order[]> {
   const result = await db.query(
-    `SELECT id, order_number, customer_account_id, customer_label, status, channel,
-            payment_provider, payment_method, provider_reference, checkout_url,
-            subtotal_cents, shipping_cents, discount_cents, total_cents, currency,
-            is_demo, eligibility_status, stock_status, stock_reserved_at, stock_released_at,
-            expires_at, created_at, updated_at
-       FROM orders
-      ORDER BY created_at DESC, id DESC`,
+    `SELECT o.id, o.order_number, o.customer_account_id, o.customer_label, o.status, o.channel,
+            o.payment_provider, o.payment_method, o.provider_reference, o.checkout_url,
+            o.subtotal_cents, o.shipping_cents, o.shipping_method, o.shipping_label,
+            o.discount_cents, o.total_cents, o.currency,
+            o.is_demo, o.eligibility_status, o.stock_status, o.stock_reserved_at, o.stock_released_at,
+            o.expires_at, o.created_at, o.updated_at
+       FROM orders o
+       ${scopeWhereClause(scope, "o")}
+      ORDER BY o.created_at DESC, o.id DESC`,
   );
   return result.rows.map((row) => mapOrderRow(row as Record<string, unknown>));
 }
@@ -194,7 +216,8 @@ export async function getOrderDetail(id: string, db: Db = pool()): Promise<Order
   const orderRes = await db.query(
     `SELECT id, order_number, customer_account_id, customer_label, status, channel,
             payment_provider, payment_method, provider_reference, checkout_url,
-            subtotal_cents, shipping_cents, discount_cents, total_cents, currency,
+            subtotal_cents, shipping_cents, shipping_method, shipping_label,
+            discount_cents, total_cents, currency,
             is_demo, eligibility_status, stock_status, stock_reserved_at, stock_released_at,
             expires_at, created_at, updated_at
        FROM orders
@@ -231,6 +254,7 @@ export async function getOrderDetail(id: string, db: Db = pool()): Promise<Order
 
 export async function listOrderHistory(
   limit = 50,
+  scope: OrderScope = "commercial",
   db: Db = pool(),
 ): Promise<OrderHistoryFeedEntry[]> {
   const safeLimit = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50;
@@ -239,7 +263,7 @@ export async function listOrderHistory(
             h.actor_id, h.metadata_json, h.created_at, o.order_number, o.customer_label
        FROM order_status_history h
        JOIN orders o ON o.id = h.order_id
-      WHERE o.is_demo = true AND o.payment_provider = 'demo'
+       ${scopeWhereClause(scope, "o")}
       ORDER BY h.created_at DESC, h.id DESC
       LIMIT $1`,
     [safeLimit],
@@ -261,7 +285,8 @@ export async function listCustomerOrders(
   const ordersRes = await db.query(
     `SELECT o.id, o.order_number, o.customer_account_id, o.customer_label, o.status, o.channel,
             o.payment_provider, o.payment_method, o.provider_reference, o.checkout_url,
-            o.subtotal_cents, o.shipping_cents, o.discount_cents, o.total_cents, o.currency,
+            o.subtotal_cents, o.shipping_cents, o.shipping_method, o.shipping_label,
+            o.discount_cents, o.total_cents, o.currency,
             o.is_demo, o.eligibility_status, o.stock_status, o.stock_reserved_at, o.stock_released_at,
             o.expires_at, o.created_at, o.updated_at,
             a.state AS attempt_state, a.last_provider_status
@@ -552,9 +577,28 @@ export async function createOrder(
       };
     });
 
+    const subtotalCents = frozenItems.reduce((sum, item) => sum + item.lineTotalCents, 0);
+    const shippingQuote = quoteShipping({
+      subtotalCents,
+      state: input.shippingState,
+      method: input.shippingMethod,
+    });
+    // Server-side shipping rules are authoritative whenever configured.
+    const effectiveShippingCents = shippingQuote.configured && shippingQuote.selected
+      ? shippingQuote.selected.costCents
+      : sandbox
+        ? 0
+        : (input.shippingCents ?? 0);
+    const effectiveShippingMethod = shippingQuote.configured && shippingQuote.selected
+      ? shippingQuote.selected.method
+      : (input.shippingMethod ?? "");
+    const effectiveShippingLabel = shippingQuote.configured && shippingQuote.selected
+      ? shippingQuote.selected.label
+      : "";
+
     const totals = calculateOrderTotals(
       frozenItems,
-      input.shippingCents ?? 0,
+      effectiveShippingCents,
       input.discountCents ?? 0,
     );
     if (sandbox && totals.totalCents <= 0) throw new AdminError(422, "SANDBOX_AMOUNT", "O pedido Sandbox deve ter valor positivo.");
@@ -582,23 +626,25 @@ export async function createOrder(
       `INSERT INTO orders (
          id, order_number, customer_account_id, customer_label, status, channel,
          payment_provider, payment_method, provider_reference, checkout_url,
-         subtotal_cents, shipping_cents, discount_cents, total_cents, currency,
+         subtotal_cents, shipping_cents, shipping_method, shipping_label,
+         discount_cents, total_cents, currency,
          is_demo, eligibility_status, idempotency_key, request_fingerprint,
          stock_status, stock_reserved_at, stock_released_at,
          expires_at, created_at, updated_at
        ) VALUES (
          $1, $2, $3, $4, $5, $6,
          $7, $8, $9, $10,
-         $11, $12, $13, $14, 'BRL',
-         $15, $16, $17, $18,
-         'reserved', $19, NULL,
-         $20, $21, $22
+         $11, $12, $13, $14,
+         $15, $16, 'BRL',
+         $17, $18, $19, $20,
+         'reserved', $21, NULL,
+         $22, $23, $24
        )`,
       [
         orderId,
         orderNumber,
         input.customerAccountId ?? null,
-        input.customerLabel ?? "Pedido demonstrativo",
+        input.customerLabel ?? "Pedido",
         intent.status,
         input.channel,
         sandbox ? "asaas" : intent.provider,
@@ -607,6 +653,8 @@ export async function createOrder(
         sandbox ? null : intent.checkoutUrl,
         totals.subtotalCents,
         totals.shippingCents,
+        effectiveShippingMethod,
+        effectiveShippingLabel,
         totals.discountCents,
         totals.totalCents,
         !sandbox,

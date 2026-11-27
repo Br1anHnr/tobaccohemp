@@ -3,19 +3,23 @@
 import { create } from "zustand";
 import type { Product } from "@/types/product";
 import type { Category } from "@/types/category";
+import type { StorefrontCatalogStatus } from "@/lib/storefront";
 
 interface CatalogState {
   products: Product[];
   categories: Category[];
+  status: StorefrontCatalogStatus;
   hydrated: boolean;
-  setCatalog: (products: Product[], categories: Category[]) => void;
+  setCatalog: (products: Product[], categories: Category[], status?: StorefrontCatalogStatus) => void;
 }
 
 export const useCatalog = create<CatalogState>()(set => ({
   products: [],
   categories: [],
+  status: "ok",
   hydrated: false,
-  setCatalog: (products, categories) => set({ products, categories, hydrated: true }),
+  setCatalog: (products, categories, status = "ok") =>
+    set({ products, categories, status, hydrated: true }),
 }));
 
 export const findProduct = (id: string): Product | undefined =>

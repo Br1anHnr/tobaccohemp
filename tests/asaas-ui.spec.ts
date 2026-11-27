@@ -623,7 +623,8 @@ test("Admin login returns to the storefront and Pix is recoverable without sessi
   await page.getByRole("button", { name: "Sim, tenho 18+" }).click();
   await expect(page.getByText("Pagamentos online indisponíveis para pedidos comerciais.")).toBeVisible();
   await expect(page.locator("#asaas-method-pix")).toHaveCount(0);
-  await page.getByRole("link", { name: "Acesso administrativo" }).click();
+  await expect(page.getByRole("link", { name: "Acesso administrativo" })).toHaveCount(0);
+  await page.goto("/admin/login?next=%2Fcheckout");
   await page.locator("#admin-email").fill(admin.email);
   await page.locator("#admin-password").fill("Synthetic123");
   await page.getByRole("button", { name: "Entrar", exact: true }).click();

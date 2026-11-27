@@ -10,7 +10,7 @@ import { createSandboxPayment, customerSandboxPayment } from "@/modules/orders/i
 export const runtime = "nodejs";
 export const POST = customerRoute(async (request, account) => {
   await requireSandboxCustomer(account!.id);
-  const payload = objectInput(await jsonInput(request), ["items", "paymentMethod", "idempotencyKey", "delivery", "contact"], true);
+  const payload = objectInput(await jsonInput(request), ["items", "paymentMethod", "idempotencyKey", "delivery", "contact", "shippingMethod"], true);
   const { delivery, contact, ...cart } = payload;
   const production = isProductionAdminSandbox();
   const saved = account!.addresses.find(address => address.isDefault) ?? account!.addresses[0];

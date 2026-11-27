@@ -76,6 +76,8 @@ export interface Order {
   checkoutUrl: string | null;
   subtotalCents: number;
   shippingCents: number;
+  shippingMethod?: string;
+  shippingLabel?: string;
   discountCents: number;
   totalCents: number;
   currency: "BRL";
@@ -105,6 +107,8 @@ export interface CreateOrderInput {
   customerLabel?: string;
   channel: OrderChannel;
   paymentMethod: OrderPaymentMethod;
+  shippingMethod?: "delivery" | "pickup";
+  shippingState?: string;
   shippingCents?: number;
   discountCents?: number;
   idempotencyKey?: string;

@@ -81,6 +81,12 @@ test("núcleo de pedidos garante consistência de estoque, idempotência, transi
   try {
     const adminId = await login(page);
 
+    const catRes = await page.request.post("/api/admin/categories", {
+      headers: { Origin: ORIGIN },
+      data: { slug: "cases", name: "Cases", description: "Cases de teste", image: "" },
+    });
+    expect([201, 409]).toContain(catRes.status());
+
     // 1. Cria produto elegível (cases) com estoque inicial 3.
     const eligibleRes = await page.request.post("/api/admin/products", {
       headers: { Origin: ORIGIN },
@@ -353,22 +359,30 @@ test("núcleo de pedidos garante consistência de estoque, idempotência, transi
     expect(canceledOrder.stockStatus).toBe("released");
     expect(await getInventoryQuantity(eligibleProductId)).toBe(3);
 
-    // 8. Histórico consolidado administrativo e visualização no painel /admin/pedidos.
-    const historyFeed = await page.request.get("/api/admin/orders/history?limit=20");
+    // 8. Histórico consolidado administrativo e visualização no painel /admin/pedidos (comercial isolado de demo).
+    const historyFeed = await page.request.get("/api/admin/orders/history?limit=20&environment=demo");
     expect(historyFeed.status()).toBe(200);
-    const entries = (await historyFeed.json()).data as Array<{ orderId: string; reason: string }>;
+    const entries = (await historyFeed.json()).data as Array<{ orderId: string; reason: string; actorId?: string | null }>;
     expect(entries.some((e) => e.orderId === bodyA.id && e.reason === "Estorno sandbox")).toBe(true);
+    expect(entries.some((e) => e.orderId === bodyA.id && e.actorId === adminId)).toBe(true);
+
+    // O histórico e a lista comerciais não misturam pedidos demonstrativos.
+    const commercialOrdersRes = await page.request.get("/api/admin/orders?environment=commercial");
+    expect(commercialOrdersRes.status()).toBe(200);
+    const commercialOrders = (await commercialOrdersRes.json()).data as Array<{ id: string }>;
+    expect(commercialOrders.some((o) => o.id === bodyA.id)).toBe(false);
 
     await page.goto("/admin/pedidos");
     await expect(page.getByRole("heading", { name: /Pedidos/ })).toBeVisible();
-    await page.getByRole("button", { name: `Ver detalhes do pedido ${bodyA.orderNumber}` }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Estoque devolvido");
-    await expect(dialog).toContainText("Estorno sandbox");
-    await expect(dialog).toContainText(adminId);
-    await dialog.getByRole("button", { name: "Fechar" }).click();
+    await expect(page.getByText("Nenhum pedido comercial registrado.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Novo pedido demo" })).toHaveCount(0);
   } finally {
     await cleanupFixtures(createdOrderIds, createdProductIds);
+    const pool = dbPool();
+    try {
+      await pool.query("DELETE FROM categories WHERE slug = 'cases' AND NOT EXISTS (SELECT 1 FROM products WHERE category_slug = 'cases')");
+    } finally {
+      await pool.end();
+    }
   }
 });

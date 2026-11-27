@@ -1,6 +1,7 @@
 "use client";
 
 import { currency } from "@/lib/currency";
+import { formatPhone } from "@/lib/auth";
 import { fetchCustomers } from "@/lib/admin-service";
 import { useResource } from "@/lib/use-resource";
 import { DataTable, type Column, type Filter } from "./DataTable";
@@ -13,11 +14,14 @@ const columns: Column<Customer>[] = [
   {
     key: "name",
     header: "Cliente",
-    searchText: (c) => `${c.name} ${c.email} ${c.city}`,
+    searchText: (c) => `${c.name} ${c.email} ${c.phone} ${c.city}`,
     render: (c) => (
       <>
         <span className="cell-primary">{c.name}</span>
-        <span className="cell-sub">{c.email}</span>
+        <span className="cell-sub">
+          {c.email}
+          {c.phone ? ` · ${formatPhone(c.phone)}` : ""}
+        </span>
       </>
     ),
   },
@@ -32,14 +36,14 @@ const columns: Column<Customer>[] = [
     header: "Pedidos",
     numeric: true,
     sortValue: (c) => c.orders ?? 0,
-    render: (c) => c.orders ?? "—",
+    render: (c) => c.orders ?? 0,
   },
   {
     key: "spent",
     header: "Total gasto",
     numeric: true,
     sortValue: (c) => c.spent ?? 0,
-    render: (c) => c.spent === null ? "—" : currency(c.spent),
+    render: (c) => currency(c.spent ?? 0),
   },
   {
     key: "status",
@@ -69,20 +73,19 @@ const filters: Filter<Customer>[] = [
 ];
 
 export function CustomersTable() {
-  const { status, data, retry, fail } = useResource(fetchCustomers);
+  const { status, data, retry } = useResource(fetchCustomers);
 
   return (
     <DataTable<Customer>
       columns={columns}
       rows={data ?? []}
       filters={filters}
-      searchPlaceholder="Buscar por nome, e-mail ou cidade"
-      caption="Lista de clientes demonstrativos"
+      searchPlaceholder="Buscar por nome, e-mail, telefone ou cidade"
+      caption="Lista de clientes cadastrados"
       status={status}
       onRetry={retry}
-      onSimulateError={fail}
       emptyTitle="Nenhum cliente encontrado."
-      emptyText="Ajuste a busca ou os filtros para ver os clientes cadastrados."
+      emptyText="Ainda não há clientes cadastrados ou nenhum registro corresponde aos filtros."
     />
   );
 }

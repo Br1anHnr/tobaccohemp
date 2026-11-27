@@ -35,5 +35,8 @@ export default defineConfig({
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120000,
+    env: {
+      STOREFRONT_TEST_FIXTURES: "1",
+    },
   },
 });

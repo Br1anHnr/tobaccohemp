@@ -91,8 +91,15 @@ export async function createSandboxPayment(
   // Only cart lines, method and idempotency key come from the browser.
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new AdminError(422, "VALIDATION", "Pedido inválido.");
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).some(k => !["items", "paymentMethod", "idempotencyKey"].includes(k))) throw new AdminError(422, "VALIDATION", "Campos inválidos.");
-  const input = createOrderInput({ ...raw, channel: "site", customerAccountId: accountId, customerLabel: "Teste Asaas Sandbox" });
+  if (Object.keys(raw).some(k => !["items", "paymentMethod", "idempotencyKey", "shippingMethod"].includes(k))) throw new AdminError(422, "VALIDATION", "Campos inválidos.");
+  const shippingState = options.delivery?.state?.trim().toUpperCase();
+  const input = createOrderInput({
+    ...raw,
+    channel: "site",
+    customerAccountId: accountId,
+    customerLabel: "Teste Asaas Sandbox",
+    ...(shippingState && /^[A-Z]{2}$/.test(shippingState) ? { shippingState } : {}),
+  });
   if (!input.idempotencyKey || !["pix", "card"].includes(input.paymentMethod) || input.items.some(i => !config.productIds.has(i.productId))) throw new AdminError(422, "SANDBOX_CATALOG", "Use apenas acessórios sintéticos configurados e uma chave de idempotência.");
   if (input.paymentMethod === "pix" && !/^cus_[A-Za-z0-9]+$/.test(config.customer)) throw new AdminError(503, "SANDBOX_CUSTOMER", "Configure o cliente sintético Sandbox para Pix.");
   input.idempotencyKey = `asaas:${createHash("sha256").update(`${accountId}:${input.idempotencyKey}`).digest("hex")}`;

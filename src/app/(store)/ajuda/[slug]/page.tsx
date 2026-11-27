@@ -2,39 +2,78 @@ import { notFound } from "next/navigation";
 import { Container } from "@/components/layout/Container";
 import { PageIntro } from "@/components/layout/PageIntro";
 import { ButtonLink } from "@/components/ui/Button";
-const pages: Record<string, { title: string; text: string }> = {
-  trocas: {
-    title: "Trocas e devoluções",
-    text: "A política comercial será disponibilizada pela loja antes do lançamento. Este MVP não recebe pedidos reais. Para informações sobre compras já realizadas, consulte o atendimento da Tobacco Hemp.",
-  },
-  pagamentos: {
-    title: "Formas de pagamento",
-    text: "Este checkout é uma demonstração e não realiza cobranças. As formas de pagamento serão definidas pela loja e apresentadas quando a integração real estiver disponível.",
-  },
-  privacidade: {
-    title: "Privacidade nesta demonstração",
-    text: "O carrinho, os favoritos e a confirmação de idade são salvos localmente no navegador. A confirmação do pedido é mantida apenas nesta sessão. Os dados do formulário não são enviados ou armazenados. O cadastro de novidades é demonstrativo. Você pode limpar os dados deste site nas configurações do navegador. A política definitiva será publicada antes do lançamento.",
-  },
-  termos: {
-    title: "Termos da demonstração",
-    text: "Esta versão apresenta uma experiência de compra demonstrativa. Produtos, preços, estoques e imagens são ilustrativos. Não há pagamento, envio de pedido à loja ou compromisso de entrega. As condições comerciais reais serão disponibilizadas antes do lançamento.",
-  },
-};
-export function generateStaticParams() {
-  return Object.keys(pages).map((slug) => ({ slug }));
+import { STORE } from "@/lib/constants";
+
+interface HelpPageContent {
+  title: string;
+  paragraphs: string[];
 }
+
+function buildPages(): Record<string, HelpPageContent> {
+  const identification = [
+    STORE.legalName || STORE.name,
+    STORE.cnpj ? `CNPJ ${STORE.cnpj}` : "",
+    STORE.address,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const dpoContact = STORE.dpoEmail || STORE.email;
+
+  return {
+    trocas: {
+      title: "Trocas e devoluções",
+      paragraphs: [
+        "As vendas online comerciais ainda não estão ativas neste ambiente. A política definitiva de trocas, devoluções e direito de arrependimento (7 dias corridos após o recebimento, conforme o Código de Defesa do Consumidor e o Decreto nº 7.962/2013) será publicada pela loja antes da liberação comercial.",
+        "Para dúvidas sobre produtos ou atendimento, consulte os canais disponíveis na página de Contato.",
+      ],
+    },
+    pagamentos: {
+      title: "Formas de pagamento",
+      paragraphs: [
+        "As cobranças comerciais online permanecem desabilitadas até a conclusão da aprovação do gateway de pagamento e das etapas de liberação comercial.",
+        "Nenhum dado completo de cartão é digitado ou armazenado neste site. Quando os pagamentos forem habilitados, a confirmação de pedidos dependerá exclusivamente de validação autenticada do provedor de pagamento.",
+      ],
+    },
+    privacidade: {
+      title: "Política de privacidade",
+      paragraphs: [
+        "Quando você cria uma conta ou salva endereços na Tobacco Hemp, os dados informados (nome, e-mail, telefone, senha armazenada exclusivamente em hash criptográfico e endereços de entrega) são persistidos em banco de dados PostgreSQL para autenticação, gestão cadastral e acompanhamento de pedidos.",
+        "A autenticação utiliza cookies HttpOnly de sessão. Itens do carrinho, favoritos e confirmação de acesso 18+ ficam salvos localmente no navegador e podem ser removidos nas configurações do seu dispositivo.",
+        dpoContact
+          ? `Você pode exercer seus direitos como titular de dados (acesso, correção, portabilidade e solicitação de eliminação, observadas obrigações legais e fiscais, nos termos da LGPD — Lei nº 13.709/2018) pelo canal ${dpoContact}.`
+          : "Os direitos previstos na LGPD (Lei nº 13.709/2018 — acesso, correção e solicitação de eliminação/anonimização, observadas obrigações legais) e o contato definitivo do encarregado de dados (DPO) serão formalizados e publicados antes da liberação comercial.",
+      ],
+    },
+    termos: {
+      title: "Termos de uso",
+      paragraphs: [
+        `Este ambiente pertence à ${identification}. O catálogo publicado é administrado pela loja e as vendas online comerciais permanecem pausadas até a liberação formal do checkout e das condições logísticas.`,
+        "Nenhum pedido comercial é considerado confirmado sem aprovação efetiva pelo provedor de pagamento habilitado. Os termos comerciais completos serão disponibilizados antes da ativação das vendas online.",
+      ],
+    },
+  };
+}
+
+export function generateStaticParams() {
+  return ["trocas", "pagamentos", "privacidade", "termos"].map((slug) => ({ slug }));
+}
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  const pages = buildPages();
   return { title: pages[(await params).slug]?.title ?? "Ajuda" };
 }
+
 export default async function Page({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  const pages = buildPages();
   const page = pages[(await params).slug];
   if (!page) notFound();
   return (
@@ -44,7 +83,9 @@ export default async function Page({
         breadcrumbs={[{ label: page.title }]}
       />
       <div className="help-content">
-        <p>{page.text}</p>
+        {page.paragraphs.map((paragraph, index) => (
+          <p key={index}>{paragraph}</p>
+        ))}
         <ButtonLink href="/contato" variant="secondary">
           Falar com a loja
         </ButtonLink>

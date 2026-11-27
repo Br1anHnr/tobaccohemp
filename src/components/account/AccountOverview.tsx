@@ -1,11 +1,10 @@
 "use client";
 import Link from "next/link";
 import { ArrowRight, Heart, Package, ShoppingBag } from "lucide-react";
-import { demoOrders } from "@/data/account-demo";
 import { formatPhone, formatZip } from "@/lib/auth";
 import { cartCount, useCart } from "@/store/cart-store";
 import { useAccount } from "@/store/account-store";
-import { OrderCard, RealOrderCard, useCustomerOrders } from "./OrderHistory";
+import { RealOrderCard, useCustomerOrders } from "./OrderHistory";
 
 export function AccountOverview() {
   const customer = useAccount((s) => s.customer);
@@ -15,9 +14,8 @@ export function AccountOverview() {
   const open = useCart((s) => s.setOverlay);
   const { loading, error, orders: realOrders, retry } = useCustomerOrders(customer?.email);
 
-  const latestDemo = demoOrders[0];
   const latestReal = realOrders[0] ?? null;
-  const orderTotalCount = customer ? realOrders.length : demoOrders.length;
+  const orderTotalCount = realOrders.length;
   const primaryAddress =
     profile.addresses?.find((address) => address.isDefault) ??
     profile.addresses?.[0] ??
@@ -29,7 +27,7 @@ export function AccountOverview() {
         <Link href="/conta/pedidos" className="stat-card">
           <Package size={20} aria-hidden="true" />
           <strong>{error || loading ? "—" : orderTotalCount}</strong>
-          <span>{customer ? "Pedidos registrados" : "Pedidos demonstrativos"}</span>
+          <span>Pedidos registrados</span>
         </Link>
         <Link href="/favoritos" className="stat-card">
           <Heart size={20} aria-hidden="true" />
@@ -56,14 +54,10 @@ export function AccountOverview() {
           </div>
         ) : loading ? (
           <p role="status">Carregando seus pedidos…</p>
-        ) : customer ? (
-          latestReal ? (
-            <RealOrderCard order={latestReal} />
-          ) : (
-            <p className="muted">Nenhum pedido registrado nesta conta até o momento.</p>
-          )
+        ) : latestReal ? (
+          <RealOrderCard order={latestReal} />
         ) : (
-          latestDemo && <OrderCard order={latestDemo} />
+          <p className="muted">Nenhum pedido registrado nesta conta até o momento.</p>
         )}
       </section>
       <section className="account-section" aria-labelledby="profile-title">

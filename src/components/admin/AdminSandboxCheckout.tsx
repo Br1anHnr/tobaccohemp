@@ -191,13 +191,11 @@ export function AdminSandboxCheckout() {
 
   useEffect(() => {
     Promise.resolve(useCart.persist.rehydrate()).catch(() => {});
-    Promise.resolve(useAccount.persist.rehydrate()).finally(() => {
-      const state = useAccount.getState();
-      useAccount.setState({ hydrated: true });
-      if (!state.customer && !state.sessionChecked) {
-        void state.loadSession();
-      }
-    });
+    const state = useAccount.getState();
+    useAccount.setState({ hydrated: true });
+    if (!state.customer && !state.sessionChecked) {
+      void state.loadSession();
+    }
 
     void fetch("/api/admin/auth/session", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))

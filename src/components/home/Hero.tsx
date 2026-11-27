@@ -2,17 +2,23 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight, ArrowDown } from "lucide-react";
 import { Container } from "@/components/layout/Container";
+import { STORE_MEDIA } from "@/lib/constants";
+
 export function Hero() {
   return (
     <section className="hero" aria-labelledby="hero-title">
-      <div className="hero-photo">
-        <Image
-          src="/products/hero.webp"
-          alt="Shoulder bag, case, bandeja e porta-objetos pretos sobre pedra escura, iluminados por uma luz quente"
-          fill
-          priority
-          sizes="(max-width: 767px) 100vw, 70vw"
-        />
+      <div className={`hero-photo ${STORE_MEDIA.heroImage ? "" : "hero-photo--editorial"}`}>
+        {STORE_MEDIA.heroImage ? (
+          <Image
+            src={STORE_MEDIA.heroImage}
+            alt="Seleção editorial Tobacco Hemp em composição escura com iluminação quente"
+            fill
+            priority
+            sizes="(max-width: 767px) 100vw, 70vw"
+          />
+        ) : (
+          <div className="editorial-backdrop" aria-hidden="true" />
+        )}
       </div>
       <div className="hero-shade" />
       <Container>
@@ -31,10 +37,10 @@ export function Hero() {
           </p>
           <div>
             <Link
-              href="/loja?novidades=1"
+              href="/loja"
               className="button button-primary"
             >
-              Ver novidades <ArrowRight size={18} />
+              Explorar catálogo <ArrowRight size={18} />
             </Link>
           </div>
           <div className="hero-detail">

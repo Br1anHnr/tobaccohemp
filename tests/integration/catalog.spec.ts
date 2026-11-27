@@ -50,6 +50,127 @@ async function deleteCategoryBySlug(slug: string) {
   }
 }
 
+async function ensureCategory(page: Page, slug: string, name: string) {
+  const existing = await page.request.get("/api/admin/categories");
+  const rows = (await existing.json()).data as Array<{ slug: string }>;
+  if (rows.some((row) => row.slug === slug)) return;
+  const created = await page.request.post("/api/admin/categories", {
+    headers: { Origin: ORIGIN },
+    data: { slug, name, description: `Categoria ${name}`, image: "" },
+  });
+  expect(created.status()).toBe(201);
+}
+
+test("catálogo vazio e cadastro manual completo via admin refletem na vitrine (desktop/mobile) e arquivamento oculta", async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const run = `${info.project.name}-${Date.now()}`.replace(/[^a-z0-9]/gi, "-").toLowerCase();
+  const categorySlug = `acessorios-${run}`.slice(0, 48);
+  const categoryName = `Acessórios ${run.slice(0, 12)}`;
+  const sku = `MAN-${run}`.toUpperCase().slice(0, 32);
+  const productName = `Estojo Manual ${run.slice(0, 12)}`;
+  let productId = "";
+
+  try {
+    // 1. Banco recém-iniciado (vazio, sem seed automático): vitrine mostra estado vazio usável e zero produtos/mídias demo.
+    await page.goto("/");
+    const ageBtn = page.getByRole("button", { name: "Sim, tenho 18+" });
+    if (await ageBtn.isVisible().catch(() => false)) {
+      await ageBtn.click();
+    }
+    await expect(page.getByText("Catálogo em preparação.")).toBeVisible();
+    await expect(page.getByText("Case Compact Preto")).toHaveCount(0);
+    await expect(page.locator('img[src*="/products/"]')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+    await page.goto("/loja");
+    await expect(page.getByText("Catálogo em preparação.")).toBeVisible();
+    await expect(page.locator(".product-card")).toHaveCount(0);
+
+    await page.goto("/categorias");
+    await expect(page.getByText("Nenhuma categoria publicada no momento.")).toBeVisible();
+
+    // 2. Admin cria categoria manualmente pela interface /admin/categorias.
+    await login(page);
+    await page.goto("/admin/categorias");
+    await page.getByRole("button", { name: "Cadastrar categoria" }).click();
+    const catDialog = page.getByRole("dialog");
+    await catDialog.getByLabel("Nome", { exact: true }).fill(categoryName);
+    await catDialog.getByLabel("Slug (URL)", { exact: true }).fill(categorySlug);
+    await catDialog.getByRole("button", { name: "Cadastrar", exact: true }).click();
+    await expect(catDialog).toHaveCount(0);
+    await expect(page.locator(".admin-table")).toContainText(categoryName);
+
+    // 3. Admin cadastra produto manualmente com SKU, preço, categoria, estoque, variações e foto própria via UI.
+    await page.goto("/admin/produtos");
+    await page.getByRole("button", { name: "Cadastrar produto" }).click();
+    const prodDialog = page.getByRole("dialog");
+    await prodDialog.getByLabel("Nome", { exact: true }).fill(productName);
+    await prodDialog.getByLabel("SKU", { exact: true }).fill(sku);
+    await prodDialog.getByLabel("Preço (R$)", { exact: true }).fill("79,90");
+    await prodDialog.getByLabel("Categoria", { exact: true }).selectOption(categorySlug);
+    await prodDialog.getByLabel("Estoque", { exact: true }).fill("8");
+    await prodDialog.getByLabel("Estoque mínimo", { exact: true }).fill("2");
+    await prodDialog.getByLabel("Variações", { exact: true }).fill("Preto, Grafite");
+    await prodDialog.getByLabel("Descrição", { exact: true }).fill("Acessório cadastrado manualmente no teste isolado.");
+    await prodDialog.locator('input[type="file"]').last().setInputFiles({
+      name: "produto-proprio.png",
+      mimeType: "image/png",
+      buffer: PNG,
+    });
+    await prodDialog.getByRole("button", { name: "Cadastrar", exact: true }).click();
+    await expect(prodDialog).toHaveCount(0);
+
+    const row = page.locator(".admin-table tbody tr").filter({ hasText: productName });
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("79,90");
+    await expect(row.locator(".stock-value")).toHaveText("8");
+
+    const adminProducts = (await (await page.request.get("/api/admin/products")).json()).data as Array<{ id: string; sku: string; slug: string }>;
+    const createdProduct = adminProducts.find((p) => p.sku === sku);
+    expect(createdProduct).toBeTruthy();
+    productId = createdProduct!.id;
+
+    // 4. Vitrine pública reflete categoria, produto, variações, preço e imagem (sem overflow em desktop/mobile).
+    await page.goto("/loja");
+    const card = page.locator(".product-card").filter({ hasText: productName });
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText("79,90");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+    await page.goto(`/categoria/${categorySlug}`);
+    await expect(page.locator(".product-card").filter({ hasText: productName })).toHaveCount(1);
+
+    await page.goto(`/produto/${createdProduct!.slug}`);
+    await expect(page.getByRole("heading", { name: productName, level: 1 })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Preto" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Grafite" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+
+    // 5. Edição de preço e arquivamento via UI refletem imediatamente na vitrine.
+    await page.goto("/admin/produtos");
+    const editRow = page.locator(".admin-table tbody tr").filter({ hasText: productName });
+    await editRow.getByRole("button", { name: `Editar ${productName}` }).click();
+    const editDialog = page.getByRole("dialog");
+    await editDialog.getByLabel("Preço (R$)", { exact: true }).fill("89,90");
+    await editDialog.getByRole("button", { name: "Salvar alterações" }).click();
+    await expect(editDialog).toHaveCount(0);
+
+    await page.goto(`/produto/${createdProduct!.slug}`);
+    await expect(page.locator("main")).toContainText("89,90");
+
+    await page.goto("/admin/produtos");
+    await page.locator(".admin-table tbody tr").filter({ hasText: productName })
+      .getByRole("button", { name: `Arquivar ${productName}` }).click();
+    await expect(page.locator(".admin-table tbody tr").filter({ hasText: productName })).toContainText("Arquivado");
+
+    await page.goto("/loja");
+    await expect(page.locator(".product-card").filter({ hasText: productName })).toHaveCount(0);
+  } finally {
+    if (productId) await deleteProduct(productId);
+    await deleteCategoryBySlug(categorySlug);
+  }
+});
+
 test("cadastro, ciclo de imagem (upload/leitura/atualização/remoção) e reflexo na vitrine", async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const run = `${info.project.name}-${Date.now()}`.replace(/[^A-Za-z0-9]/g, "-");
@@ -59,6 +180,7 @@ test("cadastro, ciclo de imagem (upload/leitura/atualização/remoção) e refle
 
   try {
     await login(page);
+    await ensureCategory(page, "cases", "Cases");
 
     // Cadastro de produto.
     const created = await page.request.post("/api/admin/products", {
@@ -137,6 +259,7 @@ test("cadastro, ciclo de imagem (upload/leitura/atualização/remoção) e refle
     await expect(page.locator(".product-card").filter({ hasText: name })).toHaveCount(0);
   } finally {
     if (productId) await deleteProduct(productId);
+    await deleteCategoryBySlug("cases");
   }
 });
 
@@ -234,6 +357,7 @@ test("edição de preço de produto sem categoria persiste sem corromper o valor
     }
   } finally {
     if (productId) await deleteProduct(productId);
+    await deleteCategoryBySlug("cases");
   }
 });
 
@@ -243,6 +367,7 @@ test("upload de imagem rejeita conteúdo inválido e não grava registro", async
   let productId = "";
   try {
     await login(page);
+    await ensureCategory(page, "cases", "Cases");
 
     const created = await page.request.post("/api/admin/products", {
       headers: { Origin: ORIGIN },
@@ -273,5 +398,6 @@ test("upload de imagem rejeita conteúdo inválido e não grava registro", async
     expect((await list.json()).data).toHaveLength(0);
   } finally {
     if (productId) await deleteProduct(productId);
+    await deleteCategoryBySlug("cases");
   }
 });

@@ -2,12 +2,18 @@ import Image from "next/image";
 import { Container } from "@/components/layout/Container";
 import { ButtonLink } from "@/components/ui/Button";
 import { Reveal } from "@/components/ui/Reveal";
+import { STORE_MEDIA } from "@/lib/constants";
+
 export function PromoBanner() {
   return (
     <section className="promo-section">
       <Container>
         <Reveal className="promo-banner">
-          <Image src="/products/hero.webp" alt="" fill sizes="100vw" />
+          {STORE_MEDIA.promoImage ? (
+            <Image src={STORE_MEDIA.promoImage} alt="" fill sizes="100vw" />
+          ) : (
+            <div className="editorial-backdrop editorial-backdrop--banner" aria-hidden="true" />
+          )}
           <div className="promo-copy">
             <p className="eyebrow">Tudo no seu lugar</p>
             <h2>
@@ -18,10 +24,10 @@ export function PromoBanner() {
             <p>
               Os acessórios certos, juntos.
               <br />
-              Conheça nossas combinações de essenciais.
+              Conheça a seleção disponível na loja.
             </p>
-            <ButtonLink href="/categoria/kits" variant="secondary">
-              Conferir kits
+            <ButtonLink href="/loja" variant="secondary">
+              Explorar a loja
             </ButtonLink>
           </div>
           <span className="promo-caption">Organize. Leve. Repita.</span>

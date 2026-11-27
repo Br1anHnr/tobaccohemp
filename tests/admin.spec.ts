@@ -133,8 +133,8 @@ test.beforeEach(async ({ page }) => {
     let data: unknown;
     if (path === "/api/admin/auth/session") data = { id: "test-admin", name: "Admin Sintético", email: "admin@example.test", role: "admin" };
     else if (path === "/api/admin/customers") data = [
-      { id: "one", name: "Cliente Exemplo", email: "one@example.test", status: "active", createdAt: "2026-01-01T00:00:00.000Z" },
-      { id: "two", name: "Cliente Inativo", email: "two@example.test", status: "inactive", createdAt: "2026-01-02T00:00:00.000Z" },
+      { id: "one", name: "Cliente Exemplo", email: "one@example.test", phone: "11988887777", city: "São Paulo", state: "SP", ordersCount: 2, totalSpentCents: 12490, status: "active", createdAt: "2026-01-01T00:00:00.000Z" },
+      { id: "two", name: "Cliente Inativo", email: "two@example.test", phone: "", city: "Campinas", state: "SP", ordersCount: 0, totalSpentCents: 0, status: "inactive", createdAt: "2026-01-02T00:00:00.000Z" },
     ];
     else if (path === "/api/admin/products") data = [
       { id: "kit", slug: "kit-urban", name: "Kit Urban", sku: "KIT-001", description: "Kit demonstrativo", brand: "Seleção da loja", categorySlug: "kits", categoryName: "Kits", priceCents: 8990, active: true, archived: false, isNew: false, isFeatured: true, tags: [], variants: [], images: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
@@ -243,24 +243,30 @@ test("admin dashboard renders indicators and charts without overflow", async ({
   });
 });
 
-test("customers table searches and shows empty state", async ({ page }) => {
+test("customers table searches, displays real customer fields and shows empty state", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/admin/clientes");
   await expect(page.getByRole("heading", { name: /Clientes/ })).toBeVisible();
   await expect(page.locator(".admin-table tbody tr")).toHaveCount(2);
+  await expect(page.locator(".admin-table")).toContainText("São Paulo / SP");
+  await expect(page.locator(".admin-table")).toContainText("(11) 98888-7777");
+  await expect(page.locator(".admin-table")).toContainText("124,90");
+  await expect(page.getByText("Dados demonstrativos")).toHaveCount(0);
+  await expect(page.getByText("Dados fictícios para demonstração.")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Simular falha de carregamento" })).toHaveCount(0);
 
   await page
-    .getByPlaceholder("Buscar por nome, e-mail ou cidade")
+    .getByPlaceholder("Buscar por nome, e-mail, telefone ou cidade")
     .fill("não existe ninguém assim");
   await expect(page.getByText("Nenhum cliente encontrado.")).toBeVisible();
   await expect(page.locator(".admin-table")).toHaveCount(0);
 
-  await page.getByPlaceholder("Buscar por nome, e-mail ou cidade").fill("");
+  await page.getByPlaceholder("Buscar por nome, e-mail, telefone ou cidade").fill("");
   await page.getByLabel("Status").selectOption("inativo");
   await expect(page.locator(".admin-table tbody tr")).toHaveCount(1);
 });
 
-test("products table adjusts stock and recovers from simulated error", async ({
+test("products table adjusts stock and recovers from network error", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -274,12 +280,12 @@ test("products table adjusts stock and recovers from simulated error", async ({
   await row.getByRole("button", { name: "Diminuir estoque de Kit Urban" }).click();
   await expect(row.locator(".stock-value")).toHaveText("4");
 
-  await page
-    .getByRole("button", { name: "Simular falha de carregamento" })
-    .click();
+  await page.route("**/api/admin/products", (route) => route.abort());
+  await page.reload();
   await expect(
     page.getByRole("heading", { name: "Não foi possível carregar." }),
   ).toBeVisible();
+  await page.unroute("**/api/admin/products");
   await page.getByRole("button", { name: /Tentar novamente/ }).click();
   await expect(page.locator(".admin-table tbody tr").first()).toBeVisible();
 });
@@ -335,12 +341,13 @@ test("admin pages pass basic accessibility checks", async ({ page }) => {
   expect(results.violations).toEqual([]);
 });
 
-test("orders page filters, inspects detail history, transitions status and creates demo order", async ({ page }) => {
+test("orders page filters, inspects detail history, transitions status and has no demo creation button", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/admin/pedidos");
   await expect(page.getByRole("heading", { name: /Pedidos/ })).toBeVisible();
   await expect(page.locator(".kpi-card")).toHaveCount(4);
   await expect(page.locator(".admin-table tbody tr")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Novo pedido demo" })).toHaveCount(0);
 
   await page.getByLabel("Status").selectOption("paid");
   await expect(page.locator(".admin-table tbody tr")).toHaveCount(1);
@@ -352,18 +359,11 @@ test("orders page filters, inspects detail history, transitions status and creat
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("Kit Urban");
   await expect(dialog).toContainText("Histórico de transições");
-  await dialog.getByLabel("Motivo da alteração (opcional)").fill("Pagamento sandbox aprovado");
+  await dialog.getByLabel("Motivo da alteração (opcional)").fill("Pagamento confirmado");
   await dialog.getByRole("button", { name: "Marcar como Pago" }).click();
-  await expect(dialog).toContainText("Pagamento sandbox aprovado");
+  await expect(dialog).toContainText("Pagamento confirmado");
   await dialog.getByRole("button", { name: "Fechar" }).click();
   await expect(dialog).toHaveCount(0);
-
-  await page.getByRole("button", { name: "Novo pedido demo" }).click();
-  const createDialog = page.getByRole("dialog");
-  await createDialog.getByLabel("Identificação do pedido (opcional)").fill("Pedido Novo E2E");
-  await createDialog.getByRole("button", { name: "Criar pedido demo" }).click();
-  await expect(page.locator(".admin-table tbody tr")).toHaveCount(3);
-  await expect(page.locator(".admin-table")).toContainText("TH-DEMO1003");
 
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),

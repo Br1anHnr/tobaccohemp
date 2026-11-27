@@ -2,7 +2,10 @@ import Image from "next/image";
 import { Container } from "@/components/layout/Container";
 import { PageIntro } from "@/components/layout/PageIntro";
 import { ButtonLink } from "@/components/ui/Button";
+import { STORE, STORE_MEDIA } from "@/lib/constants";
+
 export const metadata = { title: "Sobre nós" };
+
 export default function Page() {
   return (
     <Container className="page-container">
@@ -12,13 +15,25 @@ export default function Page() {
         breadcrumbs={[{ label: "Sobre nós" }]}
       />
       <div className="editorial-layout">
-        <div className="editorial-photo">
-          <Image
-            src="/products/hero.webp"
-            alt="Acessórios de uso diário sobre uma composição de pedra preta"
-            fill
-            sizes="(max-width: 767px) 100vw, 50vw"
-          />
+        <div className={`editorial-photo ${STORE_MEDIA.aboutImage ? "" : "editorial-photo--brand"}`}>
+          {STORE_MEDIA.aboutImage ? (
+            <Image
+              src={STORE_MEDIA.aboutImage}
+              alt="Composição editorial da Tobacco Hemp"
+              fill
+              sizes="(max-width: 767px) 100vw, 50vw"
+            />
+          ) : (
+            <div className="editorial-brand-frame">
+              <Image
+                src={STORE.logo}
+                alt="Tobacco Hemp"
+                width={320}
+                height={400}
+                sizes="260px"
+              />
+            </div>
+          )}
         </div>
         <div className="editorial-copy">
           <h2>

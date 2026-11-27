@@ -2,11 +2,15 @@ import Link from "next/link";
 import { ArrowUpRight, Camera as Instagram } from "lucide-react";
 import { Container } from "./Container";
 import { Logo } from "./Logo";
-import { Newsletter } from "./Newsletter";
 import { getStorefrontCategories } from "@/lib/storefront";
 import { STORE } from "@/lib/constants";
+
 export async function Footer() {
   const categories = await getStorefrontCategories();
+  const legalDetails = [STORE.legalName, STORE.cnpj ? `CNPJ ${STORE.cnpj}` : "", STORE.address]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <footer className="footer">
       <Container>
@@ -20,10 +24,22 @@ export async function Footer() {
               <br />
               Seus essenciais.
             </p>
-            <Link href="/contato" prefetch={false} className="footer-social">
-              <Instagram size={16} /> {STORE.instagramHandle}{" "}
-              <ArrowUpRight size={14} />
-            </Link>
+            {STORE.instagramUrl ? (
+              <a
+                href={STORE.instagramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="footer-social"
+              >
+                <Instagram size={16} /> {STORE.instagramHandle}{" "}
+                <ArrowUpRight size={14} />
+              </a>
+            ) : (
+              <Link href="/contato" prefetch={false} className="footer-social">
+                <Instagram size={16} /> {STORE.instagramHandle}{" "}
+                <ArrowUpRight size={14} />
+              </Link>
+            )}
           </div>
           <div>
             <h3>Institucional</h3>
@@ -40,18 +56,37 @@ export async function Footer() {
           </div>
           <div>
             <h3>Categorias</h3>
-            {categories.map((c) => (
-              <Link key={c.slug} href={`/categoria/${c.slug}`} prefetch={false}>
-                {c.name}
-              </Link>
-            ))}
+            {categories.length > 0 ? (
+              categories.map((c) => (
+                <Link key={c.slug} href={`/categoria/${c.slug}`} prefetch={false}>
+                  {c.name}
+                </Link>
+              ))
+            ) : (
+              <Link href="/loja" prefetch={false}>Ver loja</Link>
+            )}
           </div>
-          <Newsletter />
+          <div>
+            <h3>Atendimento</h3>
+            {STORE.whatsapp ? (
+              <a
+                href={`https://wa.me/${STORE.whatsapp.replace(/\D/g, "")}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                WhatsApp: {STORE.whatsapp}
+              </a>
+            ) : (
+              <Link href="/contato" prefetch={false}>Canais de atendimento</Link>
+            )}
+            {STORE.email && <a href={`mailto:${STORE.email}`}>{STORE.email}</a>}
+            {STORE.hours && <p>{STORE.hours}</p>}
+          </div>
         </div>
         <div className="footer-bottom">
           <p>
-            © {new Date().getFullYear()} Tobacco Hemp. Todos os direitos
-            reservados.
+            © {new Date().getFullYear()} {STORE.name}. Todos os direitos reservados.
+            {legalDetails ? ` ${legalDetails}.` : ""}
           </p>
           <span>Feito para acompanhar o seu estilo.</span>
         </div>

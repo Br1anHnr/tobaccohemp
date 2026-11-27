@@ -18,6 +18,7 @@ export const metadata: Metadata = {
   title: { default: "Tobacco Hemp | Loja", template: "%s | Tobacco Hemp" },
   description:
     "Acessórios para acompanhar seu estilo. Explore cases, shoulder bags, bandejas e organizadores na Tobacco Hemp.",
+  // Mantido noindex até a liberação comercial explícita.
   robots: { index: false, follow: false },
 };
 
@@ -25,7 +26,7 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="pt-BR">
+    <html lang="pt-BR" data-scroll-behavior="smooth">
       <body className={`${display.variable} ${body.variable}`}>{children}</body>
     </html>
   );

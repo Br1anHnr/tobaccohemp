@@ -13,6 +13,7 @@ import { useResource } from "@/lib/use-resource";
 import { currency } from "@/lib/currency";
 import { Button } from "@/components/ui/Button";
 import { ORDER_STATUS_LABEL } from "@/modules/orders/domain/order-status";
+import { useAdminSession } from "./AdminSessionContext";
 import { KpiCard } from "./KpiCard";
 import { LineChart } from "./LineChart";
 import { BarChart } from "./BarChart";
@@ -47,18 +48,21 @@ const orderDate = new Intl.DateTimeFormat("pt-BR", {
 });
 
 export function Dashboard() {
+  const { user, sandboxEnabled } = useAdminSession();
+  const canSwitchSandbox = sandboxEnabled && user?.role === "admin";
   const [environment, setEnvironment] = useState<"commercial" | "sandbox">("commercial");
+  const activeEnvironment = canSwitchSandbox ? environment : "commercial";
   const [period, setPeriod] = useState("30");
   const [interval, setInterval] = useState("day");
   const [detailId, setDetailId] = useState<string | null>(null);
-  const selection = `${environment}:${period}:${interval}`;
+  const selection = `${activeEnvironment}:${period}:${interval}`;
   const fetcher = useCallback(async () => {
-    return { selection, data: await fetchDashboard(environment, period, interval) };
-  }, [environment, interval, period, selection]);
+    return { selection, data: await fetchDashboard(activeEnvironment, period, interval) };
+  }, [activeEnvironment, interval, period, selection]);
   const { status, data: result, retry } = useResource(fetcher);
   const selectionLoaded = result?.selection === selection;
   const data = selectionLoaded ? result.data : null;
-  const sandbox = environment === "sandbox";
+  const sandbox = activeEnvironment === "sandbox";
 
   useEffect(() => {
     const refreshOnReturn = () => {
@@ -83,11 +87,13 @@ export function Dashboard() {
   ];
 
   return <>
-    <div className="order-actions-row" role="group" aria-label="Ambiente do painel">
-      <Button variant={sandbox ? "secondary" : "primary"} aria-pressed={!sandbox} onClick={() => changeEnvironment("commercial")}>Operação comercial</Button>
-      <Button variant={sandbox ? "primary" : "secondary"} aria-pressed={sandbox} onClick={() => changeEnvironment("sandbox")}>Ambiente de testes</Button>
-    </div>
-    <p className="cell-sub">{sandbox ? "Asaas Sandbox · pagamentos sintéticos e estoque isolado." : "Pedidos e estoque da operação comercial."}</p>
+    {canSwitchSandbox && (
+      <div className="order-actions-row" role="group" aria-label="Ambiente do painel">
+        <Button variant={sandbox ? "secondary" : "primary"} aria-pressed={!sandbox} onClick={() => changeEnvironment("commercial")}>Operação comercial</Button>
+        <Button variant={sandbox ? "primary" : "secondary"} aria-pressed={sandbox} onClick={() => changeEnvironment("sandbox")}>Ambiente de testes</Button>
+      </div>
+    )}
+    <p className="cell-sub">{sandbox ? "Asaas Sandbox · pagamentos sintéticos e estoque isolado." : "Pedidos, clientes e estoque da operação comercial."}</p>
     <div className="order-actions-row dashboard-filters">
       <label>Período
         <select value={period} onChange={event => setPeriod(event.target.value)}>

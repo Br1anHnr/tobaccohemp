@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   UserCheck,
 } from "lucide-react";
-import { useCart } from "@/store/cart-store";
+import { cartTotal, useCart } from "@/store/cart-store";
 import { useAccount } from "@/store/account-store";
 import { useCatalog } from "@/store/catalog-store";
 import { formatPhone, formatZip, isValidPhone } from "@/lib/auth";
@@ -22,6 +22,7 @@ import { BRAZIL_STATES, STORAGE } from "@/lib/constants";
 import { currency } from "@/lib/currency";
 import { adminSessionChangedEvent, sessionExpiredEvent } from "@/lib/admin-service";
 import { readSandboxAttempt, sandboxOrderId } from "@/lib/sandbox-attempt";
+import type { ShippingMethod, ShippingQuote } from "@/modules/orders/domain/shipping";
 import {
   checkoutFields,
   contactFields,
@@ -83,9 +84,6 @@ export function CheckoutForm({
   const updateAddress = useAccount((s) => s.updateAddress);
   const products = useCatalog((s) => s.products);
   const callbackOrderId = sandboxOrderId(useSearchParams().get("asaasOrder"));
-  const adminLoginHref = `/admin/login?next=${encodeURIComponent(
-    callbackOrderId ? `/checkout?asaasOrder=${callbackOrderId}` : "/checkout",
-  )}`;
 
   const [overrides, setOverrides] = useState<Partial<Record<CheckoutFieldKey, string>>>({});
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
@@ -94,6 +92,8 @@ export function CheckoutForm({
   const [editingContact, setEditingContact] = useState(false);
   const [addressLabel, setAddressLabel] = useState("");
   const [persistAddress, setPersistAddress] = useState(true);
+  const [shippingMethod, setShippingMethod] = useState<ShippingMethod>("delivery");
+  const [shippingQuote, setShippingQuote] = useState<ShippingQuote | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [addressSaveError, setAddressSaveError] = useState("");
   const [addressSaveNotice, setAddressSaveNotice] = useState("");
@@ -159,14 +159,40 @@ export function CheckoutForm({
     void refreshAddresses();
   }, [accountHydrated, customer, refreshAddresses]);
 
+  const subtotalCents = Math.round(cartTotal(items) * 100);
+  const savedAddressesForQuote = customer?.addresses ?? [];
+  const defaultAddressForQuote =
+    savedAddressesForQuote.find((a) => a.isDefault) ?? savedAddressesForQuote[0] ?? null;
+  const activeAddressForQuote =
+    (selectedAddressId
+      ? savedAddressesForQuote.find((a) => a.id === selectedAddressId)
+      : null) ?? defaultAddressForQuote;
+  const quoteState = (overrides.state ?? activeAddressForQuote?.state ?? customer?.state ?? "").trim().toUpperCase();
+
+  useEffect(() => {
+    if (!cartHydrated || !items.length) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      subtotalCents: String(subtotalCents),
+      method: shippingMethod,
+      ...(quoteState ? { state: quoteState } : {}),
+    });
+    fetch(`/api/checkout/shipping?${params}`, { cache: "no-store", signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (!controller.signal.aborted && body?.data) {
+          setShippingQuote(body.data as ShippingQuote);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [cartHydrated, items.length, subtotalCents, quoteState, shippingMethod]);
+
   if (!cartHydrated || !accountHydrated || sessionPending || !sandboxConfigReady) {
     return <p role="status">Carregando sua seleção…</p>;
   }
 
   const hasAsaasLookup = Boolean(callbackOrderId || readSandboxAttempt(STORAGE.storefrontSandboxAttempt).orderId);
-  const adminAccess = (
-    <Link className="text-link" href={adminLoginHref}>Acesso administrativo</Link>
-  );
   const accessMessage = sandboxConfigError
     ? "Não foi possível verificar a disponibilidade do checkout."
     : "Entre na sua conta para acompanhar o pedido.";
@@ -590,7 +616,13 @@ export function CheckoutForm({
             </p>
             <p>
               <span>Entrega</span>
-              <span>{activeSandboxPayment.checkoutDetails?.delivery ? "Endereço informado" : "A combinar"}</span>
+              <span>
+                {activeSandboxPayment.order.shippingCents > 0
+                  ? currency(activeSandboxPayment.order.shippingCents / 100)
+                  : activeSandboxPayment.checkoutDetails?.delivery
+                    ? "Endereço informado"
+                    : "Sem frete cobrado"}
+              </span>
             </p>
             <div className="summary-total">
               <span>Total</span>
@@ -616,7 +648,11 @@ export function CheckoutForm({
               );
             })}
           </div>
-          <CartSummary checkout />
+          <CartSummary
+            checkout
+            shippingCents={shippingQuote?.configured ? (shippingQuote.selected?.costCents ?? null) : null}
+            shippingLabel={shippingQuote?.configured ? shippingQuote.selected?.label : shippingQuote?.summaryLabel}
+          />
         </>
       )}
     </aside>
@@ -754,7 +790,7 @@ export function CheckoutForm({
                   ? savedAddressesRadiogroup
                   : (hasSavedAddresses || sandboxAddressOpen)
                     ? deliveryFieldsPanel(true)
-                    : <p className="muted">Entrega a combinar. Você pode adicionar um endereço acima ou seguir direto para o pagamento.</p>}
+                    : <p className="muted">Você pode adicionar um endereço acima ou seguir direto para o pagamento de teste.</p>}
               </fieldset>
             </>
           )}
@@ -881,6 +917,34 @@ export function CheckoutForm({
               </div>
             </>
           )}
+          {shippingQuote?.configured && shippingQuote.options.length > 0 && (
+            <div className="checkout-saved-addresses" role="radiogroup" aria-label="Modalidade de entrega">
+              {shippingQuote.options.map((option) => {
+                const selected = (shippingQuote.selected?.method ?? shippingMethod) === option.method;
+                return (
+                  <label
+                    key={option.method}
+                    className={`checkout-address-option ${selected ? "is-selected" : ""}`}
+                  >
+                    <input
+                      type="radio"
+                      name="shippingMethod"
+                      value={option.method}
+                      checked={selected}
+                      onChange={() => setShippingMethod(option.method)}
+                    />
+                    <span>
+                      <strong>
+                        {option.label} · {option.costCents === 0 ? "Grátis" : currency(option.costCents / 100)}
+                      </strong>
+                      <small>{option.description}</small>
+                      <small>{option.estimatedDays}</small>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
         </fieldset>
 
         <fieldset className="checkout-section checkout-payment-section">
@@ -905,7 +969,6 @@ export function CheckoutForm({
                 Ver meus pedidos
               </ButtonLink>
             )}
-            {adminAccess}
           </div>
           {(sandboxConfigError || callbackOrderId) && <p role="status">{accessMessage}</p>}
         </fieldset>

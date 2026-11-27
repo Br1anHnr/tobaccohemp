@@ -1,10 +1,9 @@
-import { findProduct as findStaticProduct } from "@/data/products";
 import { evaluateOrderEligibility, type OrderEligibilitySummary } from "@/modules/orders/domain/eligibility";
 import type { CartItem } from "@/types/cart";
 import type { Product } from "@/types/product";
 
 function resolveProduct(id: string, catalogProducts?: readonly Product[]): Product | undefined {
-  return catalogProducts?.find((p) => p.id === id) ?? findStaticProduct(id);
+  return catalogProducts?.find((p) => p.id === id);
 }
 
 export const contactFields = [

@@ -261,7 +261,7 @@ test("password recovery requests a reset and applies a new password", async ({ p
   await expect(page.getByText("Senha redefinida com sucesso.")).toBeVisible();
 });
 
-test("demo customer area: overview, orders, reorder and profile", async ({
+test("unauthenticated customer area requires sign-in and exposes no demo mode", async ({
   page,
 }) => {
   await page.route("**/api/auth/session", signedOutSession);
@@ -269,48 +269,10 @@ test("demo customer area: overview, orders, reorder and profile", async ({
   await expect(
     page.getByRole("heading", { name: "Entre para acessar sua conta." }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Ver área demonstrativa" }).click();
-  await expect(page.getByText("Área do cliente demonstrativa.")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "TH-DEMO0003" })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "TH-DEMO0003" })).toBeVisible();
-
-  await page
-    .getByRole("navigation", { name: "Área do cliente" })
-    .getByRole("link", { name: "Meus pedidos" })
-    .click();
-  await expect(page.locator(".order-card")).toHaveCount(3);
-  await page.getByLabel("Status").selectOption("entregue");
-  await expect(page.locator(".order-card")).toHaveCount(1);
-  await page.locator(".order-card summary").click();
-  await expect(page.locator(".order-items li")).toHaveCount(1);
-  await page.getByRole("button", { name: "Comprar novamente" }).click();
-  const cart = page.getByRole("dialog");
-  await expect(cart).toBeVisible();
-  await expect(cart.getByText("Grafite", { exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
-
-  await page.goto("/conta/perfil");
-  await page.getByLabel("Telefone").fill("123");
-  await page.getByRole("button", { name: "Salvar alterações" }).click();
-  await expect(page.locator(".error-summary")).toContainText("telefone");
-  await page.getByLabel("Telefone").fill("(11) 98888-7777");
-  await page.getByLabel("Nome completo").fill("Ana Demonstração");
-  await page.getByRole("button", { name: "Salvar alterações" }).click();
-  await expect(page.locator(".form-feedback")).toContainText(
-    "sessão demonstrativa",
-  );
-  await expect(page.locator(".account-hello")).toContainText("Ana");
-  expect(
-    await page.evaluate(() => sessionStorage.getItem("th-demo-account")),
-  ).not.toContain("Ana");
-
-  await page.getByRole("button", { name: "Sair da demonstração" }).click();
-  await expect(page).toHaveURL(/conta\/entrar/);
-  await page.goto("/conta");
-  await expect(
-    page.getByRole("heading", { name: "Entre para acessar sua conta." }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ver área demonstrativa" })).toHaveCount(0);
+  await expect(page.getByText("TH-DEMO0003")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Entrar" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Criar conta" })).toBeVisible();
 });
 
 test("catalog text search filters, shows empty state and syncs URL", async ({
@@ -335,7 +297,26 @@ test("catalog text search filters, shows empty state and syncs URL", async ({
 test("account screens have no basic accessibility violations", async ({
   page,
 }) => {
-  await page.route("**/api/auth/session", signedOutSession);
+  let authed = false;
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        data: authed
+          ? {
+              id: "a11y-1",
+              name: "Maria Acessível",
+              email: "maria.a11y@example.test",
+              phone: "11988887777",
+              city: "São Paulo",
+              state: "SP",
+              addresses: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+            }
+          : null,
+      },
+    }),
+  );
+  await page.route("**/api/auth/orders", (route) => route.fulfill({ json: { data: [] } }));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await enter(page, "/conta/cadastro");
   for (const path of ["/conta/cadastro", "/conta/entrar", "/conta"]) {
@@ -346,7 +327,7 @@ test("account screens have no basic accessibility violations", async ({
       .analyze();
     expect(results.violations).toEqual([]);
   }
-  await page.getByRole("button", { name: "Ver área demonstrativa" }).click();
+  authed = true;
   for (const path of ["/conta", "/conta/pedidos", "/conta/perfil"]) {
     await page.goto(path);
     await expect(page.locator(".account-layout")).toBeVisible();

@@ -295,12 +295,36 @@ migrations.push(
       ALTER TABLE asaas_sandbox_attempts ADD COLUMN IF NOT EXISTS checkout_details JSONB;
     `,
   },
+  {
+    id: "008_customer_auth_rate_limits",
+    sql: `
+      CREATE TABLE IF NOT EXISTS customer_auth_attempts (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        scope_key TEXT NOT NULL,
+        attempted_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS customer_auth_attempts_lookup_idx
+        ON customer_auth_attempts (action, scope_key, attempted_at DESC);
+    `,
+  },
+  {
+    id: "009_order_shipping_details",
+    sql: `
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_method TEXT NOT NULL DEFAULT '';
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_label TEXT NOT NULL DEFAULT '';
+    `,
+  },
 );
 
 let running: Promise<void> | undefined;
 let runningSandbox: Promise<void> | undefined;
 
-/** Apply pending migrations and seed the catalog exactly once per process. */
+function shouldSeedDemoCatalog(): boolean {
+  return !process.env.VERCEL && process.env.SEED_DEMO_CATALOG === "1";
+}
+
+/** Apply pending migrations once per process without seeding demo fixtures in production. */
 export function ensureSchema(): Promise<void> {
   running ??= run(pool()).catch(error => {
     running = undefined;
@@ -309,7 +333,7 @@ export function ensureSchema(): Promise<void> {
   return running;
 }
 
-/** Apply pending migrations and seed the isolated Asaas Sandbox database once per process. */
+/** Apply pending migrations to the isolated Asaas Sandbox database once per process. */
 export function ensureSandboxSchema(): Promise<void> {
   const target = sandboxPool();
   if (target === pool()) {
@@ -355,7 +379,7 @@ async function run(db: Pool): Promise<void> {
         await client.query("INSERT INTO schema_migrations (id) VALUES ($1)", [migration.id]);
       }
       await client.query("COMMIT");
-      appliedAny ||= recorded.rowCount === 0 && migration.id !== "007_asaas_checkout_details";
+      appliedAny ||= recorded.rowCount === 0;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -364,31 +388,41 @@ async function run(db: Pool): Promise<void> {
     }
   }
 
-  if (!appliedAny) {
-    const adminEmail = (process.env.ADMIN_EMAIL ?? "admin@example.test").trim().toLowerCase();
-    const statusResult = await db.query(
+  if (shouldSeedDemoCatalog()) {
+    const seedCheck = await db.query(
       `SELECT
          EXISTS(SELECT 1 FROM categories) AS has_categories,
          EXISTS(SELECT 1 FROM products) AS has_products,
-         EXISTS(SELECT 1 FROM products WHERE slug = '') AS needs_backfill,
-         EXISTS(SELECT 1 FROM admin_accounts WHERE lower(email) = lower($1)) AS has_admin`,
-      [adminEmail],
+         EXISTS(SELECT 1 FROM products WHERE slug = '') AS needs_backfill`,
     );
-    const status = statusResult.rows[0] as {
+    const seedRow = seedCheck.rows[0] as {
       has_categories: boolean;
       has_products: boolean;
       needs_backfill: boolean;
-      has_admin: boolean;
     };
-    if (!status.has_categories || !status.has_products || status.needs_backfill) {
+    if (!seedRow.has_categories || !seedRow.has_products || seedRow.needs_backfill) {
       await seedCatalog(db, LOW_STOCK_AT);
     }
-    if (!status.has_admin) {
-      await bootstrapAdminAccount(db);
-    }
-    return;
   }
 
-  await seedCatalog(db, LOW_STOCK_AT);
-  await bootstrapAdminAccount(db);
+  const configuredAdminEmail = (
+    process.env.ADMIN_EMAIL ??
+    (!process.env.VERCEL && ["development", "test"].includes(process.env.NODE_ENV ?? "")
+      ? "admin@example.test"
+      : "")
+  ).trim().toLowerCase();
+
+  if (configuredAdminEmail && process.env.ADMIN_PASSWORD) {
+    if (appliedAny) {
+      await bootstrapAdminAccount(db);
+    } else {
+      const adminCheck = await db.query(
+        "SELECT EXISTS(SELECT 1 FROM admin_accounts WHERE lower(email) = lower($1)) AS has_admin",
+        [configuredAdminEmail],
+      );
+      if (!adminCheck.rows[0]?.has_admin) {
+        await bootstrapAdminAccount(db);
+      }
+    }
+  }
 }

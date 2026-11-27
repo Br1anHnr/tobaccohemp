@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { CustomerAccount, CustomerAddress } from "@/shared/contracts/customer";
 import { pool, type Db } from "@/shared/server/database";
 import { AdminError, duplicate } from "@/shared/server/validation";
@@ -12,8 +12,25 @@ export const customerSessionCookie = "th_customer_session";
 export const customerSessionSeconds = 7 * 24 * 60 * 60; // 7 days
 export const passwordResetSeconds = 30 * 60; // 30 minutes
 
+const RATE_WINDOW_MS = 15 * 60_000;
+const LOGIN_EMAIL_LIMIT = 5;
+const LOGIN_IP_LIMIT = 25;
+const SIGNUP_IP_LIMIT = 20;
+const RESET_EMAIL_LIMIT = 5;
+const RESET_IP_LIMIT = 20;
+
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+
+export interface CustomerAuthRequestContext {
+  ipHash?: string;
+}
+
+export function hashClientIp(rawIp: string | null | undefined): string | undefined {
+  const first = (rawIp ?? "").split(",")[0]?.trim();
+  if (!first) return undefined;
+  return sha256(`ip:${first}`).slice(0, 32);
+}
 
 function toAccount(record: accounts.CustomerRecord, addresses: CustomerAddress[]): CustomerAccount {
   return {
@@ -28,20 +45,56 @@ function toAccount(record: accounts.CustomerRecord, addresses: CustomerAddress[]
   };
 }
 
-/** Per-email login throttling (in-memory; sufficient for the local backend). */
-interface AttemptState { attempts: Map<string, number[]> }
-const globalState = globalThis as typeof globalThis & { tobaccoHempCustomerAuth?: AttemptState };
-const state: AttemptState = globalState.tobaccoHempCustomerAuth ??= { attempts: new Map<string, number[]>() };
-
-function throttle(email: string): void {
-  const now = Date.now();
-  const list = (state.attempts.get(email) ?? []).filter(t => now - t < 15 * 60_000);
-  if (list.length >= 5) throw new AdminError(429, "RATE_LIMIT", "Muitas tentativas. Aguarde antes de tentar novamente.");
-  list.push(now);
-  state.attempts.set(email, list);
+/**
+ * Distributed PostgreSQL-backed rate limiting across serverless instances.
+ * Uses the main pool directly for recording failed attempts so rolled-back
+ * transactions still count toward brute-force throttling.
+ */
+async function checkDistributedLimit(
+  action: "login_email" | "login_ip" | "signup_ip" | "reset_email" | "reset_ip",
+  scopeKey: string,
+  limit: number,
+  db: Db = pool(),
+): Promise<void> {
+  const cutoff = new Date(Date.now() - RATE_WINDOW_MS).toISOString();
+  const result = await db.query(
+    `SELECT count(*)::int AS count
+       FROM customer_auth_attempts
+      WHERE action = $1 AND scope_key = $2 AND attempted_at >= $3`,
+    [action, scopeKey, cutoff],
+  );
+  if (Number(result.rows[0]?.count ?? 0) >= limit) {
+    throw new AdminError(429, "RATE_LIMIT", "Muitas tentativas. Aguarde antes de tentar novamente.");
+  }
 }
 
-export async function signUpCustomer(value: unknown, db: Db = pool()): Promise<{ account: CustomerAccount; token: string }> {
+async function recordDistributedAttempt(
+  action: "login_email" | "login_ip" | "signup_ip" | "reset_email" | "reset_ip",
+  scopeKey: string,
+  db: Db = pool(),
+): Promise<void> {
+  const now = new Date();
+  const pruneBefore = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
+  await db.query(
+    "DELETE FROM customer_auth_attempts WHERE attempted_at < $1",
+    [pruneBefore],
+  );
+  await db.query(
+    `INSERT INTO customer_auth_attempts (id, action, scope_key, attempted_at)
+     VALUES ($1, $2, $3, $4)`,
+    [randomUUID(), action, scopeKey, now.toISOString()],
+  );
+}
+
+export async function signUpCustomer(
+  value: unknown,
+  db: Db = pool(),
+  context: CustomerAuthRequestContext = {},
+): Promise<{ account: CustomerAccount; token: string }> {
+  if (context.ipHash) {
+    await checkDistributedLimit("signup_ip", context.ipHash, SIGNUP_IP_LIMIT, pool());
+    await recordDistributedAttempt("signup_ip", context.ipHash, pool());
+  }
   const input = signUpInput(value);
   if (await accounts.findCustomerByEmail(input.email, db)) duplicate();
   const record = await accounts.createCustomerAccount(
@@ -53,12 +106,26 @@ export async function signUpCustomer(value: unknown, db: Db = pool()): Promise<{
   return { account: toAccount(record, []), token };
 }
 
-export async function signInCustomer(value: unknown, db: Db = pool()): Promise<{ account: CustomerAccount; token: string }> {
+export async function signInCustomer(
+  value: unknown,
+  db: Db = pool(),
+  context: CustomerAuthRequestContext = {},
+): Promise<{ account: CustomerAccount; token: string }> {
   const input = signInInput(value);
-  throttle(input.email);
+  const emailKey = sha256(`email:${input.email}`);
+  await checkDistributedLimit("login_email", emailKey, LOGIN_EMAIL_LIMIT, pool());
+  if (context.ipHash) {
+    await checkDistributedLimit("login_ip", context.ipHash, LOGIN_IP_LIMIT, pool());
+  }
   const record = await accounts.findCustomerByEmail(input.email, db);
   const valid = record ? await verifyPassword(input.password, record.passwordHash) : false;
-  if (!record || !valid) throw new AdminError(401, "INVALID_CREDENTIALS", "Credenciais inválidas.");
+  if (!record || !valid) {
+    await recordDistributedAttempt("login_email", emailKey, pool());
+    if (context.ipHash) {
+      await recordDistributedAttempt("login_ip", context.ipHash, pool());
+    }
+    throw new AdminError(401, "INVALID_CREDENTIALS", "Credenciais inválidas.");
+  }
   const token = accounts.newOpaqueToken();
   await accounts.createCustomerSession(record.id, sha256(token), new Date(Date.now() + customerSessionSeconds * 1000), db);
   const addresses = await accounts.listCustomerAddresses(record.id, db);
@@ -126,11 +193,22 @@ export async function deleteCustomerAccountAddress(
   return accounts.listCustomerAddresses(accountId, db);
 }
 
-export async function requestCustomerPasswordReset(value: unknown, db: Db = pool()): Promise<{ message: string; resetToken?: string; expiresInSeconds: number }> {
+export async function requestCustomerPasswordReset(
+  value: unknown,
+  db: Db = pool(),
+  context: CustomerAuthRequestContext = {},
+): Promise<{ message: string; resetToken?: string; expiresInSeconds: number }> {
   const generic = { message: "Se este e-mail estiver cadastrado, enviamos as instruções de redefinição.", expiresInSeconds: passwordResetSeconds };
   const raw = value as { email?: unknown } | null | undefined;
   const email = raw && typeof raw.email === "string" ? raw.email.trim().toLowerCase() : "";
+  if (context.ipHash) {
+    await checkDistributedLimit("reset_ip", context.ipHash, RESET_IP_LIMIT, pool());
+    await recordDistributedAttempt("reset_ip", context.ipHash, pool());
+  }
   if (!emailRe.test(email)) return generic;
+  const emailKey = sha256(`reset:${email}`);
+  await checkDistributedLimit("reset_email", emailKey, RESET_EMAIL_LIMIT, pool());
+  await recordDistributedAttempt("reset_email", emailKey, pool());
   const local = localAuthEnabled();
   if (!local) passwordMailEndpoint();
   const record = await accounts.findCustomerByEmail(email, db);

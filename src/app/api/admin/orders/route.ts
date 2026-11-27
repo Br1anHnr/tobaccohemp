@@ -1,16 +1,41 @@
 import { createOrder, listOrders } from "@/modules/orders";
+import { sandboxConfig } from "@/modules/orders/infrastructure/asaas-client";
 import { revalidateStorefrontCatalog } from "@/lib/storefront";
-import { adminRoute, jsonInput } from "@/shared/server/admin-http";
+import { adminRoute, isAdminProduction, jsonInput } from "@/shared/server/admin-http";
 import { adminMutation } from "@/shared/server/admin-mutation";
-import { AdminError } from "@/shared/server/validation";
+import { sandboxPool } from "@/shared/server/database";
+import { ensureSandboxSchema } from "@/shared/server/migrate";
+import { previewOrigin } from "@/shared/server/preview";
+import { AdminError, invalid } from "@/shared/server/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export const GET = adminRoute(async () => (await listOrders()).filter(order => order.isDemo && order.paymentProvider === "demo"), { role: "operator" });
+export const GET = adminRoute(async (request, user) => {
+  const environment = request.nextUrl.searchParams.get("environment") ?? "commercial";
+  if (environment === "commercial") {
+    return listOrders("commercial");
+  }
+  if (environment === "sandbox") {
+    if (user?.role !== "admin") {
+      throw new AdminError(403, "FORBIDDEN", "Acesso restrito a administradores.");
+    }
+    sandboxConfig("admin");
+    await ensureSandboxSchema();
+    return listOrders("sandbox", sandboxPool());
+  }
+  return invalid();
+}, { role: "operator" });
 
 export const POST = adminRoute(
   async (request, user) => {
+    if (isAdminProduction() && !previewOrigin()) {
+      throw new AdminError(
+        403,
+        "DEMO_ORDERS_DISABLED",
+        "Criação manual de pedidos demonstrativos está desabilitada em produção.",
+      );
+    }
     const raw = await jsonInput(request);
     const headerKey = request.headers.get("idempotency-key")?.trim();
     let payload = raw;

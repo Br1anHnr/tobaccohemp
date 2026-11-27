@@ -2,9 +2,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Info, LayoutGrid, LogOut, Package, UserRound, Heart } from "lucide-react";
+import { LayoutGrid, LogOut, Package, UserRound, Heart } from "lucide-react";
 import { useAccount } from "@/store/account-store";
-import { Button, ButtonLink } from "@/components/ui/Button";
+import { ButtonLink } from "@/components/ui/Button";
 import { PageSkeleton } from "@/components/ui/Skeleton";
 
 const links = [
@@ -18,12 +18,12 @@ const links = [
 export function AccountShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { demo, hydrated, customer, sessionChecked, sessionPending, startDemo, endDemo, signOut, loadSession, profile } = useAccount();
-  const [resolving, setResolving] = useState(!customer && !demo && !sessionChecked);
+  const { hydrated, customer, sessionChecked, sessionPending, signOut, loadSession, profile } = useAccount();
+  const [resolving, setResolving] = useState(!customer && !sessionChecked);
 
   // Resolve the session cookie when not already hydrated from server or client state.
   useEffect(() => {
-    if (!hydrated || customer || demo) return;
+    if (!hydrated || customer) return;
     if (sessionChecked && !sessionPending) return;
     let cancelled = false;
     loadSession().finally(() => {
@@ -32,29 +32,25 @@ export function AccountShell({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [hydrated, customer, demo, sessionChecked, sessionPending, loadSession]);
+  }, [hydrated, customer, sessionChecked, sessionPending, loadSession]);
 
-  if (!hydrated || (!customer && !demo && (sessionPending || (!sessionChecked && resolving))))
+  if (!hydrated || (!customer && (sessionPending || (!sessionChecked && resolving))))
     return <PageSkeleton label="Carregando sua conta…" />;
 
-  if (!customer && !demo)
+  if (!customer)
     return (
       <div className="account-gate">
         <UserRound size={38} strokeWidth={1} aria-hidden="true" />
         <h2>Entre para acessar sua conta.</h2>
         <p>
-          Acompanhe seus dados e pedidos em um só lugar. Você também pode
-          conhecer a área do cliente com dados demonstrativos.
+          Acompanhe seus dados cadastrais, endereços salvos e pedidos em um só lugar.
         </p>
         <div className="account-gate-actions">
           <ButtonLink href="/conta/entrar">Entrar</ButtonLink>
-          <Button variant="secondary" onClick={startDemo}>
-            Ver área demonstrativa
-          </Button>
+          <ButtonLink href="/conta/cadastro" variant="secondary">
+            Criar conta
+          </ButtonLink>
         </div>
-        <Link href="/conta/cadastro" className="text-link">
-          Criar conta
-        </Link>
       </div>
     );
 
@@ -80,25 +76,15 @@ export function AccountShell({ children }: { children: ReactNode }) {
           type="button"
           className="account-signout"
           onClick={async () => {
-            if (customer) await signOut();
-            else endDemo();
+            await signOut();
             router.push("/conta/entrar");
           }}
         >
           <LogOut size={17} aria-hidden="true" />
-          {customer ? "Sair" : "Sair da demonstração"}
+          Sair
         </button>
       </aside>
       <div className="account-content">
-        {!customer && (
-          <div className="demo-note" role="note">
-            <Info size={17} aria-hidden="true" />
-            <p>
-              Área do cliente demonstrativa. Os dados e pedidos exibidos são
-              fictícios e nada é enviado a um servidor.
-            </p>
-          </div>
-        )}
         {children}
       </div>
     </div>

@@ -9,7 +9,7 @@ import {
   validateAddressForm,
   validateProfile,
 } from "@/lib/auth";
-import { BRAZIL_STATES } from "@/lib/constants";
+import { BRAZIL_STATES, STORE } from "@/lib/constants";
 import { useAccount } from "@/store/account-store";
 import type { CustomerAddress } from "@/types/account";
 import { Button } from "@/components/ui/Button";
@@ -167,9 +167,7 @@ export function ProfileForm() {
               {saved && (
                 <>
                   <Check size={15} aria-hidden="true" />
-                  {signedIn
-                    ? "Dados atualizados na sua conta."
-                    : "Dados atualizados nesta sessão demonstrativa."}
+                  Dados atualizados na sua conta.
                 </>
               )}
             </p>
@@ -432,14 +430,24 @@ export function ProfileForm() {
       )}
 
       <section className="account-section" aria-labelledby="security-title">
-        <h2 id="security-title">Segurança</h2>
+        <h2 id="security-title">Segurança e privacidade</h2>
         <p className="muted">
           A troca de senha é feita pelo fluxo de recuperação. Nenhuma senha é
-          exibida ou guardada nesta área.
+          exibida ou guardada em texto simples.
         </p>
-        <Link href="/conta/recuperar-senha" className="text-link">
-          Redefinir senha
-        </Link>
+        <p className="muted">
+          {STORE.dpoEmail || STORE.email
+            ? `Para solicitações de acesso, correção ou exclusão de dados (LGPD), entre em contato por ${STORE.dpoEmail || STORE.email}.`
+            : "Consulte a Política de privacidade para saber como seus dados são tratados."}
+        </p>
+        <div className="account-gate-actions">
+          <Link href="/conta/recuperar-senha" className="text-link">
+            Redefinir senha
+          </Link>
+          <Link href="/ajuda/privacidade" className="text-link">
+            Política de privacidade
+          </Link>
+        </div>
       </section>
     </>
   );

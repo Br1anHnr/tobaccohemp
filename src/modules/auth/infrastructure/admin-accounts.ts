@@ -129,13 +129,23 @@ export async function createAdminSession(accountId: string, tokenHash: string, e
   );
 }
 
+function bootstrapAdminEmail(): string {
+  const configured = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+  if (configured) return configured;
+  if (!process.env.VERCEL && ["development", "test"].includes(process.env.NODE_ENV ?? "")) {
+    return "admin@example.test";
+  }
+  return "";
+}
+
 /**
  * Idempotently seed the bootstrap admin account from deployment configuration.
  * Runs after migrations inside `ensureSchema`; only creates the account when it
  * does not exist yet, so later deployments never reset a real password.
+ * Outside local development/test, ADMIN_EMAIL must be explicitly provided.
  */
 export async function bootstrapAdminAccount(db: Db = pool()): Promise<void> {
-  const email = (process.env.ADMIN_EMAIL ?? "admin@example.test").trim().toLowerCase();
+  const email = bootstrapAdminEmail();
   const password = process.env.ADMIN_PASSWORD ?? "";
   if (!email || !password) return;
   if (await findAdminByEmail(email, db)) return;

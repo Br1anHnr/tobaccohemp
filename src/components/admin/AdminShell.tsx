@@ -3,9 +3,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { MotionConfig } from "motion/react";
+import type { AdminUser } from "@/shared/contracts/admin";
 import { AdminSidebar } from "./AdminSidebar";
 import { AdminTopbar } from "./AdminTopbar";
 import { AdminSessionGate } from "./AdminSessionGate";
+import { AdminSessionContext } from "./AdminSessionContext";
 
 const sectionFor = (pathname: string) => {
   if (pathname === "/admin") return "Visão geral";
@@ -21,12 +23,15 @@ const sectionFor = (pathname: string) => {
 export function AdminShell({
   children,
   sandboxEnabled = false,
+  environmentLabel = "Operação",
 }: {
   children: ReactNode;
   sandboxEnabled?: boolean;
+  environmentLabel?: string;
 }) {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [user, setUser] = useState<AdminUser | null>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -36,35 +41,50 @@ export function AdminShell({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  const canUseSandbox = sandboxEnabled && user?.role === "admin";
+
   if (pathname === "/admin/login") {
-    return <main id="admin-main" className="admin-login"><AdminSessionGate>{children}</AdminSessionGate></main>;
+    return (
+      <main id="admin-main" className="admin-login">
+        <AdminSessionGate onUserChange={setUser}>{children}</AdminSessionGate>
+      </main>
+    );
   }
 
   return (
-    <MotionConfig reducedMotion="user">
-      <a href="#admin-main" className="skip-link">
-        Pular para o conteúdo
-      </a>
-      <div className="admin-shell">
-        <AdminSidebar open={menuOpen} onClose={() => setMenuOpen(false)} sandboxEnabled={sandboxEnabled} />
-        {menuOpen && (
-          <button
-            type="button"
-            className="admin-backdrop"
-            aria-label="Fechar menu"
-            onClick={() => setMenuOpen(false)}
+    <AdminSessionContext.Provider value={{ user, sandboxEnabled, environmentLabel }}>
+      <MotionConfig reducedMotion="user">
+        <a href="#admin-main" className="skip-link">
+          Pular para o conteúdo
+        </a>
+        <div className="admin-shell">
+          <AdminSidebar
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            sandboxEnabled={canUseSandbox}
           />
-        )}
-        <div className="admin-main">
-          <AdminTopbar
-            section={sectionFor(pathname)}
-            onMenu={() => setMenuOpen(true)}
-          />
-          <main id="admin-main" tabIndex={-1}>
-            <div className="admin-content"><AdminSessionGate>{children}</AdminSessionGate></div>
-          </main>
+          {menuOpen && (
+            <button
+              type="button"
+              className="admin-backdrop"
+              aria-label="Fechar menu"
+              onClick={() => setMenuOpen(false)}
+            />
+          )}
+          <div className="admin-main">
+            <AdminTopbar
+              section={sectionFor(pathname)}
+              environmentLabel={environmentLabel}
+              onMenu={() => setMenuOpen(true)}
+            />
+            <main id="admin-main" tabIndex={-1}>
+              <div className="admin-content">
+                <AdminSessionGate onUserChange={setUser}>{children}</AdminSessionGate>
+              </div>
+            </main>
+          </div>
         </div>
-      </div>
-    </MotionConfig>
+      </MotionConfig>
+    </AdminSessionContext.Provider>
   );
 }

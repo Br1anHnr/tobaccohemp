@@ -3,8 +3,11 @@ import { NextRequest } from "next/server";
 import { execFileSync } from "node:child_process";
 import { pool, sandboxPool, closeSandboxPool, hasIsolatedSandboxDatabase } from "../../src/shared/server/database";
 import { ensureSchema, ensureSandboxSchema, migrations } from "../../src/shared/server/migrate";
-import { ASAAS_SANDBOX } from "../../src/lib/constants";
-import { signUpCustomer, customerSessionCookie, bootstrapAdminAccount, authenticate, sessionCookie } from "../../src/modules/auth";
+import { seedCatalog, LOW_STOCK_AT } from "../../src/shared/server/seed";
+import { signUpCustomer, signInCustomer, requestCustomerPasswordReset, customerSessionCookie, bootstrapAdminAccount, authenticate, sessionCookie } from "../../src/modules/auth";
+import { deliverPasswordReset, resolvePasswordMailConfig } from "../../src/modules/auth/infrastructure/password-mail";
+import { quoteShipping } from "../../src/modules/orders/domain/shipping";
+import { analyzeDemoCatalog, applyDemoCleanup, restoreDemoCleanup } from "../../scripts/cleanup-demo-catalog.mjs";
 import { createOrder, getOrderDetail, expireOverdueOrders, transitionOrderStatus, listOrderHistory, listCustomerOrders } from "../../src/modules/orders";
 import { createSandboxPayment, processAsaasEvent, sandboxPaymentView, sandboxDashboard, adminCancelSandboxAttempt } from "../../src/modules/orders/infrastructure/asaas-sandbox";
 import { AsaasClient, ASAAS_SANDBOX_BASE, adminSandboxEnabled, sandboxEnabled } from "../../src/modules/orders/infrastructure/asaas-client";
@@ -441,11 +444,13 @@ test("customer order history endpoint isolates accounts and admin demo history e
   const customerListDirect = await listCustomerOrders(other.id);
   expect(customerListDirect).toEqual([]);
 
-  const adminDemoHistory = await listOrderHistory(50);
+  const adminDemoHistory = await listOrderHistory(50, "demo");
   expect(adminDemoHistory.some(entry => ordersA.some(o => o.id === entry.orderId))).toBe(false);
+  const adminCommercialHistory = await listOrderHistory(50, "commercial");
+  expect(adminCommercialHistory.some(entry => ordersA.some(o => o.id === entry.orderId))).toBe(false);
 });
 
-test("production uses a paid isolated order to authorize one customer and preserves the admin path", async () => {
+test("production authorizes explicit customer ID allowlist without hardcoded orders and preserves the admin path", async () => {
   const saved = { ...process.env };
   let adminToken = "";
   try {
@@ -464,6 +469,7 @@ test("production uses a paid isolated order to authorize one customer and preser
     process.env.APP_ORIGIN = "https://tobaccohemp.vercel.app";
     process.env.ADMIN_ENABLED = "1";
     process.env.ASAAS_SANDBOX_ADMIN_ONLY = "1";
+    process.env.ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS = "";
     process.env.ASAAS_SANDBOX_DATABASE_URL = process.env.ASAAS_TEST_ISOLATED_DATABASE_URL;
     await ensureSandboxSchema();
     const db = sandboxPool();
@@ -494,8 +500,9 @@ test("production uses a paid isolated order to authorize one customer and preser
     expect(adminRes.headers.get("vary")).toBe("Cookie");
     expect(await adminRes.json()).toEqual({ data: { enabled: true, mode: "admin_sandbox" } });
 
+    // Explicit customer ID allowlist grants customer_sandbox without admin session; other accounts stay blocked.
+    process.env.ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS = account.id;
     const seed = await createSandboxPayment(input("authorized-proof", "card"), account.id, process.env.APP_ORIGIN, client);
-    await db.query("UPDATE orders SET order_number=$2 WHERE id=$1", [seed.order.id, ASAAS_SANDBOX.authorizedCustomerOrder]);
     const payment = {
       id: "pay_authorized_proof", externalReference: `th-sbx-${seed.order.id}`,
       checkoutSession: seed.order.providerReference, billingType: "CREDIT_CARD", value: 39.90, status: "CONFIRMED",
@@ -506,6 +513,8 @@ test("production uses a paid isolated order to authorize one customer and preser
     const otherHeaders = { ...customerHeaders, Cookie: `${customerSessionCookie}=${other.token}` };
     const authorized = await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, customerHeaders));
     expect(await authorized.json()).toEqual({ data: { enabled: true, mode: "customer_sandbox" } });
+    const unauthorizedConfig = await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, otherHeaders));
+    expect(await unauthorizedConfig.json()).toEqual({ data: { enabled: false, mode: "disabled" } });
     expect((await checkout(request("/api/checkout/asaas", input("not-authorized"), otherHeaders))).status).toBe(403);
 
     const commercialBefore = await operationsDashboard(new URLSearchParams());
@@ -571,5 +580,198 @@ test("production uses a paid isolated order to authorize one customer and preser
     expect(sentBody.callback.successUrl).toBe(`${origin}/checkout?asaasOrder=${encodeURIComponent(created.order.id)}`);
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("configurable shipping rules calculate server-side rates without fabricating defaults", () => {
+  expect(quoteShipping({ subtotalCents: 5000, state: "SP" }, {})).toMatchObject({
+    configured: false,
+    options: [],
+    selected: null,
+  });
+
+  const configuredEnv = {
+    SHIPPING_FLAT_RATE_CENTS: "2500",
+    SHIPPING_RATES_BY_STATE: JSON.stringify({ SP: 1490, RJ: 1990 }),
+    SHIPPING_FREE_ABOVE_CENTS: "15000",
+    SHIPPING_PICKUP_ENABLED: "1",
+    SHIPPING_PICKUP_LABEL: "Retirada na loja",
+    SHIPPING_ESTIMATED_DAYS: "2 a 4 dias úteis",
+  };
+  const spQuote = quoteShipping({ subtotalCents: 5000, state: "SP", method: "delivery" }, configuredEnv);
+  expect(spQuote.configured).toBe(true);
+  expect(spQuote.selected?.costCents).toBe(1490);
+  expect(spQuote.options).toHaveLength(2);
+
+  const freeQuote = quoteShipping({ subtotalCents: 15000, state: "SP", method: "delivery" }, configuredEnv);
+  expect(freeQuote.selected?.costCents).toBe(0);
+
+  const pickupQuote = quoteShipping({ subtotalCents: 5000, state: "SP", method: "pickup" }, configuredEnv);
+  expect(pickupQuote.selected?.method).toBe("pickup");
+  expect(pickupQuote.selected?.costCents).toBe(0);
+});
+
+test("transactional password mail validates Resend/Postmark/Mailpit config and rejects unconfigured production", async () => {
+  const saved = { ...process.env };
+  try {
+    process.env.VERCEL = "1";
+    process.env.VERCEL_ENV = "production";
+    process.env.APP_BACKEND_ENABLED = "1";
+    process.env.APP_ORIGIN = "https://loja.tobaccohemp.com.br";
+    delete process.env.MAIL_PROVIDER;
+    delete process.env.MAILPIT_URL;
+    expect(() => resolvePasswordMailConfig()).toThrow(/não está configurada/);
+
+    // Resend rejects example.test sender in production
+    process.env.MAIL_PROVIDER = "resend";
+    process.env.RESEND_API_KEY = "re_synthetic_key_for_unit_test";
+    process.env.MAIL_FROM = "no-reply@example.test";
+    expect(() => resolvePasswordMailConfig()).toThrow(/não está configurada/);
+
+    // Valid Resend configuration delivers via canonical APP_ORIGIN
+    process.env.MAIL_FROM = "Tobacco Hemp <contato@tobaccohemp.com.br>";
+    const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const transport: typeof fetch = async (url, init) => {
+      sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return Response.json({ id: "mail_1" });
+    };
+    await deliverPasswordReset("cliente@example.org", "tok-123", transport);
+    expect(sent[0].url).toBe("https://api.resend.com/emails");
+    expect(String(sent[0].body.text)).toContain("https://loja.tobaccohemp.com.br/conta/redefinir-senha?token=tok-123");
+    expect(String(sent[0].body.subject)).not.toContain("sandbox");
+
+    // Valid Postmark configuration
+    process.env.MAIL_PROVIDER = "postmark";
+    process.env.POSTMARK_SERVER_TOKEN = "pm_synthetic_token_for_unit_test";
+    await deliverPasswordReset("cliente@example.org", "tok-456", transport);
+    expect(sent[1].url).toBe("https://api.postmarkapp.com/email");
+    expect(String(sent[1].body.TextBody)).toContain("tok-456");
+  } finally {
+    process.env = saved;
+  }
+});
+
+test("distributed PostgreSQL rate limit throttles repeated failed customer logins and password resets", async () => {
+  const email = "ratelimit-test@example.test";
+  await signUpCustomer({ name: "Rate Limit", email, phone: "11988880000", password: "ValidPassword123" });
+  for (let i = 0; i < 5; i++) {
+    await expect(signInCustomer({ email, password: "wrong-password" })).rejects.toMatchObject({ status: 401 });
+  }
+  await expect(signInCustomer({ email, password: "ValidPassword123" })).rejects.toMatchObject({
+    status: 429,
+    code: "RATE_LIMIT",
+  });
+  for (let i = 0; i < 5; i++) {
+    await requestCustomerPasswordReset({ email });
+  }
+  await expect(requestCustomerPasswordReset({ email })).rejects.toMatchObject({
+    status: 429,
+    code: "RATE_LIMIT",
+  });
+});
+
+test("reversible demo catalog cleanup removes only confirmed demo SKUs, preserves orders/real items and restores cleanly", async () => {
+  const tx = await pool().connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query("CREATE SCHEMA cleanup_test");
+    await tx.query("SET LOCAL search_path TO cleanup_test");
+    for (const migration of migrations) {
+      await tx.query(migration.sql);
+    }
+    await seedCatalog(tx, LOW_STOCK_AT);
+
+    // Add a real category & real product with R2-style URL + an order referencing demo case-01.
+    await tx.query(
+      "INSERT INTO categories (slug, name, description, image, created_at) VALUES ('linha-oficial', 'Linha Oficial', 'Categoria real', '', now())",
+    );
+    await tx.query(
+      `INSERT INTO products (id, slug, sku, name, description, brand, category_slug, price_cents, active, created_at, updated_at)
+       VALUES ('real-prod-1', 'estojo-oficial', 'OFICIAL-001', 'Estojo Oficial Real', 'Produto real', 'Tobacco Hemp', 'linha-oficial', 12990, true, now(), now())`,
+    );
+    await tx.query("INSERT INTO inventory (product_id, quantity, reorder_point, updated_at) VALUES ('real-prod-1', 15, 2, now())");
+    await tx.query(
+      "INSERT INTO product_images (id, product_id, url, alt, position, created_at) VALUES ('real-img-1', 'real-prod-1', 'https://pub-real.r2.dev/products/real-prod-1/photo.png', 'Foto real', 0, now())",
+    );
+    await tx.query(
+      `INSERT INTO orders (id, order_number, status, channel, payment_provider, payment_method, subtotal_cents, total_cents, is_demo, eligibility_status, created_at, updated_at)
+       VALUES ('ord-keep-1', 'TH-KEEP0001', 'paid', 'site', 'asaas', 'pix', 4990, 4990, false, 'eligible_demo', now(), now())`,
+    );
+    await tx.query(
+      `INSERT INTO order_items (id, order_id, product_id, sku, product_name, category_slug, variant, quantity, unit_price_cents, line_total_cents, eligible)
+       VALUES ('oi-keep-1', 'ord-keep-1', 'case-01', 'CASE-COMPACT-PRETO', 'Case Compact Preto', 'cases', 'Preto', 1, 4990, 4990, true)`,
+    );
+
+    const plan = await analyzeDemoCatalog(tx);
+    expect(plan.toArchiveProducts.map((e) => e.product.id)).toEqual(["case-01"]);
+    expect(plan.toDeleteProducts).toHaveLength(9);
+    expect(plan.toDeleteCategories.map((c) => c.slug).sort()).toEqual(["bandejas", "kits", "organizadores", "shoulder-bags"]);
+    expect(plan.toStripCategoryImages.map((c) => c.slug)).toEqual(["cases"]);
+
+    // Execute cleanup inside savepoint (applyDemoCleanup runs BEGIN/COMMIT, so test via its inner SQL or separate non-tx connection).
+    await tx.query("ROLLBACK");
+  } finally {
+    tx.release();
+  }
+
+  // Exercise full applyDemoCleanup + restoreDemoCleanup transactionally on isolated disposable DB.
+  const isolated = sandboxPool();
+  await ensureSandboxSchema();
+  await seedCatalog(isolated, LOW_STOCK_AT);
+  const client = await isolated.connect();
+  try {
+    await client.query(
+      "INSERT INTO categories (slug, name, description, image, created_at) VALUES ('linha-oficial', 'Linha Oficial', 'Categoria real', '', now()) ON CONFLICT DO NOTHING",
+    );
+    await client.query(
+      `INSERT INTO products (id, slug, sku, name, description, brand, category_slug, price_cents, active, created_at, updated_at)
+       VALUES ('real-prod-1', 'estojo-oficial', 'OFICIAL-001', 'Estojo Oficial Real', 'Produto real', 'Tobacco Hemp', 'linha-oficial', 12990, true, now(), now())
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    await client.query(
+      "INSERT INTO inventory (product_id, quantity, reorder_point, updated_at) VALUES ('real-prod-1', 15, 2, now()) ON CONFLICT DO NOTHING",
+    );
+    await client.query(
+      "INSERT INTO product_images (id, product_id, url, alt, position, created_at) VALUES ('real-img-1', 'real-prod-1', 'https://pub-real.r2.dev/products/real-prod-1/photo.png', 'Foto real', 0, now()) ON CONFLICT DO NOTHING",
+    );
+    await client.query(
+      `INSERT INTO orders (id, order_number, status, channel, payment_provider, payment_method, subtotal_cents, total_cents, is_demo, eligibility_status, created_at, updated_at)
+       VALUES ('ord-keep-2', 'TH-KEEP0002', 'paid', 'site', 'asaas', 'pix', 4990, 4990, false, 'eligible_demo', now(), now())
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    await client.query(
+      `INSERT INTO order_items (id, order_id, product_id, sku, product_name, category_slug, variant, quantity, unit_price_cents, line_total_cents, eligible)
+       VALUES ('oi-keep-2', 'ord-keep-2', 'case-01', 'CASE-COMPACT-PRETO', 'Case Compact Preto', 'cases', 'Preto', 1, 4990, 4990, true)
+       ON CONFLICT (id) DO NOTHING`,
+    );
+
+    const applied = await applyDemoCleanup(client, null);
+    expect(applied.deletedProducts).toBe(9);
+    expect(applied.archivedProducts).toBe(1);
+    expect(applied.deletedCategories).toBe(4);
+    expect(applied.strippedCategoryImages).toBe(1);
+
+    // Real product, real category and existing order are 100% preserved; 0 illustrative images remain.
+    const activeDemo = await client.query(
+      "SELECT count(*)::int AS n FROM products WHERE id = ANY($1::text[]) AND active = true AND archived_at IS NULL",
+      [["case-01", "case-02", "bag-01", "bag-02", "tray-01", "tray-02", "org-01", "org-02", "kit-01", "kit-02"]],
+    );
+    expect(Number(activeDemo.rows[0].n)).toBe(0);
+    const demoImgs = await client.query("SELECT count(*)::int AS n FROM product_images WHERE url LIKE '/products/%.webp'");
+    expect(Number(demoImgs.rows[0].n)).toBe(0);
+    const realProd = await client.query("SELECT name FROM products WHERE id = 'real-prod-1' AND active = true AND archived_at IS NULL");
+    expect(realProd.rows).toHaveLength(1);
+    const keptOrder = await client.query("SELECT order_number FROM orders WHERE id = 'ord-keep-2'");
+    expect(keptOrder.rows).toHaveLength(1);
+
+    // Full rollback restores all 10 demo SKUs and illustrative images identically.
+    await restoreDemoCleanup(client, applied.backup);
+    const restoredCount = await client.query(
+      "SELECT count(*)::int AS n FROM products WHERE id = ANY($1::text[]) AND active = true AND archived_at IS NULL",
+      [["case-01", "case-02", "bag-01", "bag-02", "tray-01", "tray-02", "org-01", "org-02", "kit-01", "kit-02"]],
+    );
+    expect(Number(restoredCount.rows[0].n)).toBe(10);
+  } finally {
+    client.release();
   }
 });

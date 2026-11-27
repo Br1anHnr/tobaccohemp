@@ -2,17 +2,27 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import type { AdminUser } from "@/shared/contracts/admin";
 import { fetchAdminSession, sessionExpiredEvent } from "@/lib/admin-service";
 import { ErrorState, LoadingState } from "./TableStates";
 
-export function AdminSessionGate({ children }: { children: ReactNode }) {
+export function AdminSessionGate({
+  children,
+  onUserChange,
+}: {
+  children: ReactNode;
+  onUserChange?: (user: AdminUser | null) => void;
+}) {
   const path = usePathname();
   const router = useRouter();
   const [attempt, setAttempt] = useState(0);
   const [checked, setChecked] = useState<{ path: string; state: "ready" | "error" | "login" | "forbidden" } | null>(null);
 
   useEffect(() => {
-    if (path === "/admin/login") return;
+    if (path === "/admin/login") {
+      onUserChange?.(null);
+      return;
+    }
     let cancelled = false;
     const fullPath =
       typeof window !== "undefined" && window.location.pathname === path && window.location.search
@@ -20,6 +30,7 @@ export function AdminSessionGate({ children }: { children: ReactNode }) {
         : path;
     const expired = () => {
       if (cancelled) return;
+      onUserChange?.(null);
       setChecked({ path, state: "login" });
       router.replace(`/admin/login?next=${encodeURIComponent(fullPath)}`);
     };
@@ -27,12 +38,20 @@ export function AdminSessionGate({ children }: { children: ReactNode }) {
     fetchAdminSession().then(user => {
       if (cancelled) return;
       if (!user) expired();
-      else if ((path === "/admin/asaas" || path === "/admin/teste-pagamento") && user.role !== "admin") {
-        setChecked({ path, state: "forbidden" });
-      } else setChecked({ path, state: "ready" });
-    }).catch(() => { if (!cancelled) setChecked({ path, state: "error" }); });
+      else {
+        onUserChange?.(user);
+        if ((path === "/admin/asaas" || path === "/admin/teste-pagamento") && user.role !== "admin") {
+          setChecked({ path, state: "forbidden" });
+        } else setChecked({ path, state: "ready" });
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        onUserChange?.(null);
+        setChecked({ path, state: "error" });
+      }
+    });
     return () => { cancelled = true; window.removeEventListener(sessionExpiredEvent, expired); };
-  }, [path, router, attempt]);
+  }, [path, router, attempt, onUserChange]);
 
   if (path === "/admin/login") return children;
   if (checked?.path === path && checked.state === "forbidden") {

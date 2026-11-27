@@ -33,7 +33,7 @@ async function deleteCustomerByEmail(email: string) {
   }
 }
 
-test("cadastro de cliente reflete na lista e no KPI de clientes do admin", async ({ page }, info) => {
+test("cadastro de cliente reflete telefone, cidade, pedidos e KPI reais no admin", async ({ page }, info) => {
   const run = `${info.project.name}-${Date.now()}`.replace(/[^a-z0-9-]/gi, "-");
   const email = `admin-view-${run}@example.test`;
   try {
@@ -44,15 +44,36 @@ test("cadastro de cliente reflete na lista e no KPI de clientes do admin", async
     expect(signup.status()).toBe(201);
     expect((await signup.json()).data.passwordHash).toBeUndefined();
 
+    // Update profile city/state so /admin/clientes reflects real persisted data.
+    const profRes = await page.request.patch("/api/auth/profile", {
+      headers: { Origin: ORIGIN },
+      data: { name: "Cliente Admin E2E", phone: "11988887777", city: "São Paulo", state: "SP" },
+    });
+    expect(profRes.status()).toBe(200);
+
     await login(page);
 
-    // A lista de clientes do admin deriva de customer_accounts (fonte única).
+    // A lista de clientes do admin deriva de customer_accounts com dados reais (sem placeholders).
     const list = await page.request.get("/api/admin/customers");
     expect(list.status()).toBe(200);
-    const rows = (await list.json()).data as Array<{ email: string; status: string; passwordHash?: string }>;
+    const rows = (await list.json()).data as Array<{
+      email: string;
+      phone: string;
+      city: string;
+      state: string;
+      ordersCount: number;
+      totalSpentCents: number;
+      status: string;
+      passwordHash?: string;
+    }>;
     const mine = rows.find(row => row.email === email);
     expect(mine).toBeTruthy();
     expect(mine?.status).toBe("active");
+    expect(mine?.phone).toBe("11988887777");
+    expect(mine?.city).toBe("São Paulo");
+    expect(mine?.state).toBe("SP");
+    expect(mine?.ordersCount).toBe(0);
+    expect(mine?.totalSpentCents).toBe(0);
     expect(mine?.passwordHash).toBeUndefined();
 
     // O KPI "Clientes cadastrados" bate com a contagem real de customer_accounts.
@@ -60,19 +81,29 @@ test("cadastro de cliente reflete na lista e no KPI de clientes do admin", async
     const pool = dbPool();
     let sqlCount = -1;
     try {
-      const res = await pool.query("SELECT count(*)::int AS n FROM customer_accounts");
+      const res = await pool.query(
+        "SELECT count(*)::int AS n FROM customer_accounts WHERE password_hash <> 'sandbox-shadow-disabled'",
+      );
       sqlCount = Number(res.rows[0].n);
     } finally {
       await pool.end();
     }
     expect(dashboard.customers).toBe(sqlCount);
     expect(dashboard.customers).toBeGreaterThanOrEqual(1);
+
+    // UI /admin/clientes exibe telefone e cidade reais e zero resíduos demo.
+    await page.goto("/admin/clientes");
+    const row = page.locator(".admin-table tbody tr").filter({ hasText: email });
+    await expect(row).toContainText("São Paulo / SP");
+    await expect(row).toContainText("(11) 98888-7777");
+    await expect(page.getByText("Dados demonstrativos")).toHaveCount(0);
+    await expect(page.getByText("Dados fictícios para demonstração.")).toHaveCount(0);
   } finally {
     await deleteCustomerByEmail(email);
   }
 });
 
-test("séries do dashboard refletem pedidos demonstrativos e ficam vazias sem eles", async ({ page }, info) => {
+test("dashboard comercial exclui pedidos demo e reflete apenas pedidos comerciais reais", async ({ page }, info) => {
   const run = `${info.project.name}-${Date.now()}`.replace(/[^A-Za-z0-9]/g, "-");
   const sku = `DSH-${run}`.toUpperCase().slice(0, 32);
   const createdOrderIds: string[] = [];
@@ -81,18 +112,13 @@ test("séries do dashboard refletem pedidos demonstrativos e ficam vazias sem el
   try {
     await login(page);
 
-    // Sem pedidos demonstrativos qualificados, as séries são explicitamente vazias.
-    const pool0 = dbPool();
-    try {
-      await pool0.query("DELETE FROM orders");
-    } finally {
-      await pool0.end();
-    }
-    const emptyDashboard = (await (await page.request.get("/api/admin/dashboard")).json()).data;
-    expect(emptyDashboard.salesSeries).toEqual([]);
-    expect(emptyDashboard.categoryPerformance).toEqual([]);
+    const catRes = await page.request.post("/api/admin/categories", {
+      headers: { Origin: ORIGIN },
+      data: { slug: "cases", name: "Cases", description: "Cases de teste", image: "" },
+    });
+    expect([201, 409]).toContain(catRes.status());
 
-    // Cria um produto elegível e um pedido demonstrativo que avança até "paid".
+    // Cria um produto elegível e um pedido demo: o painel comercial NÃO deve somar volume demo.
     const productRes = await page.request.post("/api/admin/products", {
       headers: { Origin: ORIGIN },
       data: { name: `Case Dashboard ${run}`, sku, priceCents: 4990, active: true, categorySlug: "cases" },
@@ -122,38 +148,23 @@ test("séries do dashboard refletem pedidos demonstrativos e ficam vazias sem el
 
     const paidRes = await page.request.patch(`/api/admin/orders/${order.id}`, {
       headers: { Origin: ORIGIN },
-      data: { status: "paid", reason: "Confirmação sandbox" },
+      data: { status: "paid", reason: "Confirmação teste" },
     });
     expect(paidRes.status()).toBe(200);
 
-    // As séries passam a refletir o volume demonstrativo persistido.
-    const dashboard = (await (await page.request.get("/api/admin/dashboard")).json()).data;
-    expect(dashboard.salesSeries.length).toBe(14);
-    const today = dashboard.salesSeries[dashboard.salesSeries.length - 1];
-    expect(today.value).toBe(99.8); // 2 × R$ 49,90
-    expect(dashboard.categoryPerformance).toContainEqual(
-      expect.objectContaining({ label: expect.stringMatching(/case/i), value: 99.8 }),
-    );
-
-    // A soma da série diária confere com o SQL de volume demonstrativo.
-    const pool = dbPool();
-    let sqlVolumeCents = -1;
-    try {
-      const res = await pool.query(
-        `SELECT COALESCE(SUM(total_cents), 0)::bigint AS cents FROM orders
-          WHERE is_demo = true AND status IN ('paid', 'pending_payment')`,
-      );
-      sqlVolumeCents = Number(res.rows[0].cents);
-    } finally {
-      await pool.end();
-    }
-    const seriesTotal = dashboard.salesSeries.reduce((sum: number, point: { value: number }) => sum + point.value, 0);
-    expect(seriesTotal).toBeCloseTo(sqlVolumeCents / 100, 2);
+    // Painel comercial permanece com 0 de receita confirmada (pedido demo isolado) e reflete produto/estoque reais.
+    const dashboard = (await (await page.request.get("/api/admin/dashboard?environment=commercial")).json()).data;
+    expect(dashboard.confirmedCents).toBe(0);
+    expect(dashboard.salesSeries).toEqual([]);
+    expect(dashboard.categoryPerformance).toEqual([]);
+    expect(dashboard.products).toBeGreaterThanOrEqual(1);
+    expect(dashboard.units).toBeGreaterThanOrEqual(8);
   } finally {
     const pool = dbPool();
     try {
       if (createdOrderIds.length) await pool.query("DELETE FROM orders WHERE id = ANY($1::text[])", [createdOrderIds]);
       if (createdProductIds.length) await pool.query("DELETE FROM products WHERE id = ANY($1::text[])", [createdProductIds]);
+      await pool.query("DELETE FROM categories WHERE slug = 'cases' AND NOT EXISTS (SELECT 1 FROM products WHERE category_slug = 'cases')");
       await pool.query("DELETE FROM admin_login_attempts");
     } finally {
       await pool.end();

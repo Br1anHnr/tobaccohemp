@@ -150,6 +150,22 @@ test("routes, images and responsive layout have no unexpected errors", async ({
   expect(errors).toEqual([]);
   const invalid = await page.goto("/produto/nao-existe");
   expect(invalid?.status()).toBe(404);
+
+  // Verify HTTP security headers and noindex/robots.txt gate.
+  const homeRes = await page.request.get("/");
+  expect(homeRes.headers()["x-content-type-options"]).toBe("nosniff");
+  expect(homeRes.headers()["x-frame-options"]).toBe("DENY");
+  expect(homeRes.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  expect(homeRes.headers()["permissions-policy"]).toContain("camera=()");
+  expect(homeRes.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+  const robotsRes = await page.request.get("/robots.txt");
+  expect(robotsRes.status()).toBe(200);
+  expect(await robotsRes.text()).toContain("Disallow: /");
+
+  // Privacy page reflects real persistence truthfully (never claims form data is not stored).
+  await page.goto("/ajuda/privacidade");
+  await expect(page.locator("main")).toContainText("PostgreSQL");
+  await expect(page.locator("main")).not.toContainText("Os dados do formulário não são enviados ou armazenados");
 });
 
 test("search supports accent normalization, empty state and keyboard navigation", async ({
@@ -425,9 +441,9 @@ test("storefront polish: search clear/enter, active filter chips and stock limit
   await page.getByRole("button", { name: "Buscar produtos" }).click();
   const search = page.getByRole("textbox", { name: "Buscar produtos" });
   await page
-    .getByRole("button", { name: "Case", exact: true })
+    .getByRole("button", { name: "Cases", exact: true })
     .click();
-  await expect(search).toHaveValue("Case");
+  await expect(search).toHaveValue("Cases");
   await page.getByRole("button", { name: "Limpar busca" }).click();
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();

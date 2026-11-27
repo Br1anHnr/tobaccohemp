@@ -14,9 +14,8 @@ export default function AdminOrdersPage() {
           Pedidos<span className="accent-dot">.</span>
         </h1>
         <p>
-          Acompanhe pedidos demonstrativos, itens com preços congelados, status e
-          histórico. O gateway de pagamento permanece desacoplado e sem cobranças
-          reais.
+          Acompanhe pedidos, itens com preços congelados, status, movimentação de estoque e
+          histórico por ambiente.
         </p>
       </div>
       <OrdersTable />

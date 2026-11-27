@@ -2,12 +2,20 @@ import { cache } from "react";
 import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { pool } from "@/shared/server/database";
 import { ensureSchema } from "@/shared/server/migrate";
-import { products as staticProducts } from "@/data/products";
-import { categories as staticCategories } from "@/data/categories";
+import { products as fixtureProducts } from "@/data/products";
+import { categories as fixtureCategories } from "@/data/categories";
 import type { Product } from "@/types/product";
 import type { Category } from "@/types/category";
 
 export const STOREFRONT_CATALOG_TAG = "storefront-catalog";
+
+export type StorefrontCatalogStatus = "ok" | "error";
+
+export interface StorefrontCatalogResult {
+  status: StorefrontCatalogStatus;
+  products: Product[];
+  categories: Category[];
+}
 
 interface ProductRow {
   id: string; slug: string; name: string; description: string; brand: string;
@@ -22,6 +30,10 @@ interface CategoryRow {
 
 function asArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(item => String(item)) : [];
+}
+
+function isolatedTestFixturesEnabled(): boolean {
+  return !process.env.VERCEL && process.env.STOREFRONT_TEST_FIXTURES === "1";
 }
 
 function mapProduct(row: ProductRow): Product {
@@ -107,7 +119,7 @@ async function queryPublicCatalog(): Promise<{ products: Product[]; categories: 
 
 const getCachedPublicCatalog = unstable_cache(
   queryPublicCatalog,
-  ["storefront-public-catalog-v2"],
+  ["storefront-public-catalog-v3"],
   {
     tags: [STOREFRONT_CATALOG_TAG],
     revalidate: 60,
@@ -124,26 +136,33 @@ export function revalidateStorefrontCatalog(): void {
   }
 }
 
-async function readFromDbUncached(): Promise<{ products: Product[]; categories: Category[] } | null> {
-  if (!process.env.DATABASE_URL) return null;
+async function readCatalogUncached(): Promise<StorefrontCatalogResult> {
+  if (!process.env.DATABASE_URL) {
+    if (isolatedTestFixturesEnabled()) {
+      return {
+        status: "ok",
+        products: fixtureProducts,
+        categories: fixtureCategories,
+      };
+    }
+    return { status: "error", products: [], categories: [] };
+  }
   try {
-    return await getCachedPublicCatalog();
+    const data = await getCachedPublicCatalog();
+    return { status: "ok", products: data.products, categories: data.categories };
   } catch (error) {
-    // A configured database that fails is a real incident, not a reason to
-    // serve stale static data silently. Keep the static fallback for graceful
-    // degradation (and for the DATABASE_URL-less E2E build above), but surface
-    // the failure so it can be observed and alerted on.
-    console.error("[storefront] falha ao ler o catálogo do banco; usando catálogo estático:", error);
-    return null;
+    // Never fall back to demonstrative/static products or prices on DB failure.
+    console.error("[storefront] falha ao ler o catálogo do banco:", error);
+    return { status: "error", products: [], categories: [] };
   }
 }
 
+export const getStorefrontCatalog = cache(readCatalogUncached);
+
 export const getStorefrontProducts = cache(async (): Promise<Product[]> => {
-  return (await readFromDb())?.products ?? staticProducts;
+  return (await getStorefrontCatalog()).products;
 });
 
 export const getStorefrontCategories = cache(async (): Promise<Category[]> => {
-  return (await readFromDb())?.categories ?? staticCategories;
+  return (await getStorefrontCatalog()).categories;
 });
-
-const readFromDb = cache(readFromDbUncached);

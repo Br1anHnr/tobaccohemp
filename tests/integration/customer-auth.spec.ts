@@ -187,15 +187,72 @@ test("customer login, logout and password recovery revoke sessions", async ({ pa
   }
 });
 
-test("full E2E without mocks: signup with phone, persisted address, repeat checkout reuse, new address, account isolation, guest checkout, demo area and Início navigation", async ({
+test("full E2E without mocks: signup with phone, persisted address, repeat checkout reuse, new address, account isolation, guest checkout and Início navigation", async ({
   page,
   context,
   browser,
+  request,
 }, info) => {
   const run = `${info.project.name}-${Date.now()}`.replace(/[^a-z0-9-]/gi, "-");
   const emailA = `cliente-a-${run}@example.test`;
   const emailB = `cliente-b-${run}@example.test`;
   const password = "senhaSegura123";
+  const adminPassword = process.env.ADMIN_PASSWORD ?? "synthetic-integration-password";
+  const catSlug = `cat-auth-${run}`.toLowerCase().slice(0, 48);
+  let prodSlugA = "";
+  let prodSlugB = "";
+  let prodIdA = "";
+  let prodIdB = "";
+
+  const adminLogin = await request.post("/api/admin/auth/login", {
+    headers: { Origin: ORIGIN },
+    data: { email: "admin@example.test", password: adminPassword },
+  });
+  expect(adminLogin.status()).toBe(200);
+  const catRes = await request.post("/api/admin/categories", {
+    headers: { Origin: ORIGIN },
+    data: { slug: catSlug, name: "Cases Teste", description: "Categoria teste", image: "" },
+  });
+  expect(catRes.status()).toBe(201);
+  const prodResA = await request.post("/api/admin/products", {
+    headers: { Origin: ORIGIN },
+    data: {
+      name: "Case Teste Auth",
+      sku: `SKU-A-${run}`.toUpperCase().slice(0, 32),
+      priceCents: 4990,
+      active: true,
+      description: "Produto teste",
+      categorySlug: catSlug,
+    },
+  });
+  expect(prodResA.status()).toBe(201);
+  const prodDataA = (await prodResA.json()).data as { id: string; slug: string };
+  prodIdA = prodDataA.id;
+  prodSlugA = prodDataA.slug;
+  expect((await request.patch(`/api/admin/inventory/${prodIdA}`, {
+    headers: { Origin: ORIGIN },
+    data: { quantity: 10, reorderPoint: 2 },
+  })).status()).toBe(200);
+
+  const prodResB = await request.post("/api/admin/products", {
+    headers: { Origin: ORIGIN },
+    data: {
+      name: "Bandeja Teste Auth",
+      sku: `SKU-B-${run}`.toUpperCase().slice(0, 32),
+      priceCents: 3990,
+      active: true,
+      description: "Produto teste",
+      categorySlug: catSlug,
+    },
+  });
+  expect(prodResB.status()).toBe(201);
+  const prodDataB = (await prodResB.json()).data as { id: string; slug: string };
+  prodIdB = prodDataB.id;
+  prodSlugB = prodDataB.slug;
+  expect((await request.patch(`/api/admin/inventory/${prodIdB}`, {
+    headers: { Origin: ORIGIN },
+    data: { quantity: 10, reorderPoint: 2 },
+  })).status()).toBe(200);
   try {
     // 1. Signup via UI with mandatory phone
     await page.goto("/conta/cadastro");
@@ -220,8 +277,8 @@ test("full E2E without mocks: signup with phone, persisted address, repeat check
     await expect(page.locator(".profile-summary")).toContainText("(11) 97777-6666");
 
     // 3. First checkout: signed-in customer data is prefilled; save address to Neon
-    await page.goto("/produto/case-compact-preto");
-    await page.getByRole("button", { name: "Adicionar Case Compact Preto ao carrinho" }).click();
+    await page.goto(`/produto/${prodSlugA}`);
+    await page.getByRole("button", { name: "Adicionar Case Teste Auth ao carrinho" }).click();
     await page.getByRole("dialog").getByRole("link", { name: /Finalizar pedido/ }).click();
     await expect(page).toHaveURL(/\/checkout$/);
     await page.reload();
@@ -254,8 +311,8 @@ test("full E2E without mocks: signup with phone, persisted address, repeat check
     const addressIdA = addrListA[0].id;
 
     // 4. Second checkout: reuses saved name, phone AND saved address without retyping anything!
-    await page.goto("/produto/bandeja-black");
-    await page.getByRole("button", { name: "Adicionar Bandeja Black ao carrinho" }).click();
+    await page.goto(`/produto/${prodSlugB}`);
+    await page.getByRole("button", { name: "Adicionar Bandeja Teste Auth ao carrinho" }).click();
     await page.getByRole("dialog").getByRole("link", { name: /Finalizar pedido/ }).click();
     await expect(page).toHaveURL(/\/checkout$/);
     await page.reload();
@@ -362,16 +419,16 @@ test("full E2E without mocks: signup with phone, persisted address, repeat check
     expect(stillIntact).toHaveLength(2);
     expect(stillIntact.some((a) => a.street === "Rua das Palmeiras")).toBe(true);
 
-    // 7. Guest checkout & demo area in a fresh anonymous context (no cookies)
+    // 7. Guest checkout & no demo mode on /conta in a fresh anonymous context (no cookies)
     const guestCtx = await browser.newContext({
       baseURL: ORIGIN,
       viewport: info.project.name === "mobile" ? { width: 390, height: 844 } : { width: 1440, height: 900 },
     });
     const guestPage = await guestCtx.newPage();
     try {
-      await guestPage.goto("/produto/case-compact-preto");
+      await guestPage.goto(`/produto/${prodSlugA}`);
       await dismissAgeGate(guestPage);
-      await guestPage.getByRole("button", { name: "Adicionar Case Compact Preto ao carrinho" }).click();
+      await guestPage.getByRole("button", { name: "Adicionar Case Teste Auth ao carrinho" }).click();
       await guestPage.getByRole("dialog").getByRole("link", { name: /Finalizar pedido/ }).click();
       await expect(guestPage).toHaveURL(/\/checkout$/);
 
@@ -381,10 +438,10 @@ test("full E2E without mocks: signup with phone, persisted address, repeat check
       await expect(guestPage.getByText("Pagamentos online indisponíveis para pedidos comerciais.")).toBeVisible();
       await expect(guestPage.getByText("PEDIDO RECEBIDO.")).toHaveCount(0);
 
-      // Demo customer area still works for anonymous visitors
+      // Anonymous visitors on /conta must sign in — zero demo mode exposed
       await guestPage.goto("/conta");
-      await guestPage.getByRole("button", { name: "Ver área demonstrativa" }).click();
-      await expect(guestPage.getByText("Área do cliente demonstrativa.")).toBeVisible();
+      await expect(guestPage.getByRole("heading", { name: "Entre para acessar sua conta." })).toBeVisible();
+      await expect(guestPage.getByRole("button", { name: "Ver área demonstrativa" })).toHaveCount(0);
     } finally {
       await guestCtx.close();
     }
@@ -395,5 +452,14 @@ test("full E2E without mocks: signup with phone, persisted address, repeat check
   } finally {
     await deleteCustomerByEmail(emailA);
     await deleteCustomerByEmail(emailB);
+    if (prodIdA) await request.delete(`/api/admin/products/${prodIdA}`, { headers: { Origin: ORIGIN } }).catch(() => {});
+    if (prodIdB) await request.delete(`/api/admin/products/${prodIdB}`, { headers: { Origin: ORIGIN } }).catch(() => {});
+    const cleanupPool = new Pool({ connectionString: process.env.DATABASE_URL!, max: 1 });
+    try {
+      await cleanupPool.query("DELETE FROM products WHERE id = ANY($1::text[])", [[prodIdA, prodIdB].filter(Boolean)]);
+      await cleanupPool.query("DELETE FROM categories WHERE slug = $1", [catSlug]);
+    } finally {
+      await cleanupPool.end();
+    }
   }
 });
