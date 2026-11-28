@@ -4,6 +4,7 @@ import { Container } from "@/components/layout/Container";
 import { PageIntro } from "@/components/layout/PageIntro";
 import { CheckoutForm } from "@/components/commerce/CheckoutForm";
 import { sandboxEnabled } from "@/modules/orders/infrastructure/asaas-client";
+import { previewAllowlistRequired } from "@/modules/orders/infrastructure/asaas-customer-access";
 
 export const metadata: Metadata = { title: "Checkout" };
 export const revalidate = 60;
@@ -20,7 +21,7 @@ export default function Page() {
         ]}
       />
       <Suspense fallback={<p role="status">Carregando sua seleção…</p>}>
-        <CheckoutForm initialSandboxAvailable={sandboxEnabled()} />
+        <CheckoutForm initialSandboxAvailable={sandboxEnabled() && !previewAllowlistRequired()} />
       </Suspense>
     </Container>
   );

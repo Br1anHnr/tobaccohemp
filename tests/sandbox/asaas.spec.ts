@@ -517,6 +517,30 @@ test("production authorizes explicit customer ID allowlist without hardcoded ord
     expect(await unauthorizedConfig.json()).toEqual({ data: { enabled: false, mode: "disabled" } });
     expect((await checkout(request("/api/checkout/asaas", input("not-authorized"), otherHeaders))).status).toBe(403);
 
+    // Preview environment also enforces explicit server-side customer ID allowlist (fail-closed) while allowing admin.
+    process.env.VERCEL = "1";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "sandbox/asaas-preview";
+    process.env.PREVIEW_BACKEND_ENABLED = "1";
+    process.env.APP_ORIGIN = "https://sandbox-preview.example.test";
+    process.env.ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS = "";
+    expect(await (await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, { Cookie: `${customerSessionCookie}=${account.token}` }))).json())
+      .toEqual({ data: { enabled: false, mode: "disabled" } });
+    expect((await checkout(request("/api/checkout/asaas", input("preview-not-allowed"), { Origin: process.env.APP_ORIGIN, Cookie: `${customerSessionCookie}=${account.token}` }))).status).toBe(403);
+    expect(await (await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, { Cookie: `${sessionCookie}=${adminToken}` }))).json())
+      .toEqual({ data: { enabled: true, mode: "admin_sandbox" } });
+    process.env.ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS = account.id;
+    expect(await (await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, { Cookie: `${customerSessionCookie}=${account.token}` }))).json())
+      .toEqual({ data: { enabled: true, mode: "preview_sandbox" } });
+    expect(await (await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, { Cookie: `${customerSessionCookie}=${other.token}` }))).json())
+      .toEqual({ data: { enabled: false, mode: "disabled" } });
+    expect((await checkout(request("/api/checkout/asaas", input("preview-other-denied"), { Origin: process.env.APP_ORIGIN, Cookie: `${customerSessionCookie}=${other.token}` }))).status).toBe(403);
+    // Restore production env for remaining assertions in this test.
+    process.env.VERCEL_ENV = "production";
+    process.env.APP_ORIGIN = "https://tobaccohemp.vercel.app";
+    delete process.env.PREVIEW_BACKEND_ENABLED;
+    delete process.env.VERCEL_GIT_COMMIT_REF;
+
     const commercialBefore = await operationsDashboard(new URLSearchParams());
     const originalFetch = globalThis.fetch;
     globalThis.fetch = mockFetch;

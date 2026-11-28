@@ -22,9 +22,22 @@ export function allowedSandboxCustomerIds(
   return ids;
 }
 
+/**
+ * Enforces explicit server-only allowlist in Vercel Preview (fail-closed) or
+ * whenever ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS is explicitly configured.
+ */
+export function previewAllowlistRequired(): boolean {
+  return (
+    (process.env.VERCEL === "1" && process.env.VERCEL_ENV === "preview") ||
+    (process.env.ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS ?? "").trim().length > 0
+  );
+}
+
 export async function sandboxCustomerAllowed(accountId: string): Promise<boolean> {
   if (!accountId || accountId.startsWith("admin-sandbox-")) return false;
-  if (sandboxEnabled()) return true;
+  if (sandboxEnabled()) {
+    return previewAllowlistRequired() ? allowedSandboxCustomerIds().has(accountId) : true;
+  }
   if (!isProductionAdminSandbox()) return false;
   return allowedSandboxCustomerIds().has(accountId);
 }
