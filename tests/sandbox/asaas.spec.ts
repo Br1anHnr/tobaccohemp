@@ -9,12 +9,14 @@ import { deliverPasswordReset, resolvePasswordMailConfig } from "../../src/modul
 import { quoteShipping } from "../../src/modules/orders/domain/shipping";
 import { analyzeDemoCatalog, applyDemoCleanup, restoreDemoCleanup } from "../../scripts/cleanup-demo-catalog.mjs";
 import { createOrder, getOrderDetail, expireOverdueOrders, transitionOrderStatus, listOrderHistory, listCustomerOrders } from "../../src/modules/orders";
-import { createSandboxPayment, processAsaasEvent, sandboxPaymentView, sandboxDashboard, adminCancelSandboxAttempt } from "../../src/modules/orders/infrastructure/asaas-sandbox";
-import { AsaasClient, ASAAS_SANDBOX_BASE, adminSandboxEnabled, sandboxEnabled } from "../../src/modules/orders/infrastructure/asaas-client";
+import { createSandboxPayment, processAsaasEvent, sandboxPaymentView, sandboxDashboard, adminCancelSandboxAttempt, adminConfirmSandboxPix } from "../../src/modules/orders/infrastructure/asaas-sandbox";
+import { AsaasClient, ASAAS_SANDBOX_BASE, adminSandboxEnabled, sandboxEnabled, previewOnlySandboxActionEnabled } from "../../src/modules/orders/infrastructure/asaas-client";
 import { customerAuthEnabled } from "../../src/shared/server/preview";
 import { POST as webhook } from "../../src/app/api/webhooks/asaas/route";
 import { GET as asaasConfigRoute } from "../../src/app/api/checkout/asaas/config/route";
 import { POST as adminCheckoutRoute } from "../../src/app/api/admin/asaas/checkout/route";
+import { POST as adminConfirmPixRoute } from "../../src/app/api/admin/asaas/confirm-pix/route";
+import { GET as adminAllowlistGet, POST as adminAllowlistPost, DELETE as adminAllowlistDelete } from "../../src/app/api/admin/asaas/allowlist/route";
 import { POST as checkout } from "../../src/app/api/checkout/asaas/route";
 import { GET as lookup } from "../../src/app/api/checkout/asaas/[id]/route";
 import { GET as customerOrdersRoute } from "../../src/app/api/auth/orders/route";
@@ -28,7 +30,9 @@ const token = process.env.ASAAS_SANDBOX_WEBHOOK_TOKEN!;
 const payments = new Map<string, Payment>();
 let postCount = 0;
 let sequence = 0;
-let failure: "none" | "before" | "after" | "qr" | "qr400" | "get" = "none";
+let failure: "none" | "before" | "after" | "qr" | "qr400" | "qrOnce" | "get" = "none";
+let qrOnceConsumed = false;
+let qrExpirationDate = "2026-11-23 23:59:59";
 let account: { id: string; token: string };
 let other: { id: string; token: string };
 const requests: { url: string; init?: RequestInit }[] = [];
@@ -39,6 +43,13 @@ const mockFetch: typeof fetch = async (input, init) => {
   const parsed = new URL(url);
   const id = parsed.pathname.split("/").at(-1)!;
   if (init?.method === "POST" && id === "cancel") return Response.json({ id: parsed.pathname.split("/").at(-2) });
+  if (init?.method === "POST" && id === "confirm" && parsed.pathname.includes("/sandbox/payment/")) {
+    const paymentId = parsed.pathname.split("/").at(-2)!;
+    const entry = payments.get(paymentId);
+    if (!entry) return new Response("missing", { status: 404 });
+    entry.status = "RECEIVED";
+    return Response.json(entry);
+  }
   if (init?.method === "DELETE" && payments.has(id)) {
     payments.get(id)!.deleted = true;
     return Response.json({ id, deleted: true });
@@ -55,8 +66,14 @@ const mockFetch: typeof fetch = async (input, init) => {
   if (failure === "get") throw new Error("transient provider outage");
   if (url.includes("/pixQrCode")) {
     if (failure === "qr") return new Response("no QR", { status: 503 });
+    if (failure === "qrOnce" && !qrOnceConsumed) {
+      qrOnceConsumed = true;
+      const timeoutErr = new Error("timed out");
+      timeoutErr.name = "TimeoutError";
+      throw timeoutErr;
+    }
     if (failure === "qr400") return Response.json({ errors: [{ code: "invalid_action", description: "SECRET_SHOULD_NOT_LEAK" }] }, { status: 400 });
-    return Response.json({ encodedImage: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", payload: "000201-SYNTHETIC-PIX", expirationDate: "2026-11-23 23:59:59" });
+    return Response.json({ encodedImage: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", payload: "000201-SYNTHETIC-PIX", expirationDate: qrExpirationDate });
   }
   if (id === "payments") return Response.json({ data: [...payments.values()].filter(p => (!parsed.searchParams.get("externalReference") || p.externalReference === parsed.searchParams.get("externalReference")) && (!parsed.searchParams.get("checkoutSession") || p.checkoutSession === parsed.searchParams.get("checkoutSession"))), hasMore: false });
   return payments.has(id) ? Response.json(payments.get(id)) : new Response("missing", { status: 404 });
@@ -77,7 +94,7 @@ test.beforeAll(async () => {
   account = { id: first.account.id, token: first.token }; other = { id: second.account.id, token: second.token };
 });
 test.afterAll(async () => { await closeSandboxPool(); await pool().end(); });
-test.beforeEach(() => { failure = "none"; requests.length = 0; });
+test.beforeEach(() => { failure = "none"; qrOnceConsumed = false; qrExpirationDate = "2026-11-23 23:59:59"; requests.length = 0; });
 
 test("HTTP webhook rejects missing/wrong auth and malformed payload; unknown event responds direct 200", async () => {
   expect((await webhook(request("/api/webhooks/asaas",{}))).status).toBe(401);
@@ -797,5 +814,139 @@ test("reversible demo catalog cleanup removes only confirmed demo SKUs, preserve
     expect(Number(restoredCount.rows[0].n)).toBe(10);
   } finally {
     client.release();
+  }
+});
+
+test("Pix QR retries transient timeout without duplicate charge, caches fresh QR, and confirms officially in Preview only", async () => {
+  const before = await stock();
+  const postsBefore = postCount;
+  failure = "qrOnce";
+  qrExpirationDate = "2099-12-31 23:59:59";
+
+  const created = await create("pix-retry-and-cache", "pix");
+  expect(created.pix?.payload).toBe("000201-SYNTHETIC-PIX");
+  expect(created.warning).toBeUndefined();
+  expect(postCount - postsBefore).toBe(1);
+  expect(await stock()).toBe(before - 1);
+  // Creating a fresh Pix payment should skip the redundant initial GET /payments/{id} and only retry /pixQrCode once.
+  const qrCalls = requests.filter((r) => r.url.includes("/pixQrCode")).length;
+  expect(qrCalls).toBe(2);
+
+  // Subsequent view reuses cached fresh QR without calling /pixQrCode again or deducting stock twice.
+  requests.length = 0;
+  const cached = await sandboxPaymentView(created.order.id, account.id, client);
+  expect(cached.pix?.payload).toBe("000201-SYNTHETIC-PIX");
+  expect(requests.filter((r) => r.url.includes("/pixQrCode")).length).toBe(0);
+  expect(await stock()).toBe(before - 1);
+
+  // Official Sandbox confirmation transitions pending_payment -> paid and commits stock once (no double deduction).
+  const confirmed = await adminConfirmSandboxPix(created.order.id, client);
+  expect(confirmed.order.status).toBe("paid");
+  expect(confirmed.order.stockStatus).toBe("committed");
+  expect(await stock()).toBe(before - 1);
+  expect(requests.some((r) => r.url.includes("/sandbox/payment/") && r.url.endsWith("/confirm") && r.init?.method === "POST")).toBe(true);
+
+  // Re-confirming an already paid order is idempotent and does not deduct stock again.
+  const reconfirmed = await adminConfirmSandboxPix(created.order.id, client);
+  expect(reconfirmed.order.status).toBe("paid");
+  expect(await stock()).toBe(before - 1);
+});
+
+test("Preview-only admin allowlist grants/revokes customer Sandbox access by ID and both Preview actions are blocked in Production", async () => {
+  const saved = { ...process.env };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    process.env.ADMIN_EMAIL = "admin-preview-controls@example.test";
+    process.env.ADMIN_PASSWORD = "Synthetic-admin-password123";
+    await bootstrapAdminAccount();
+    const adminSession = await authenticate({
+      email: process.env.ADMIN_EMAIL,
+      password: process.env.ADMIN_PASSWORD,
+    });
+    const adminToken = adminSession.token;
+
+    // 1. Preview fail-closed mode: customer blocked until explicitly granted by ID via admin route.
+    process.env.VERCEL = "1";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "sandbox/asaas-preview";
+    process.env.PREVIEW_BACKEND_ENABLED = "1";
+    process.env.APP_ORIGIN = "https://sandbox-preview.example.test";
+    process.env.ASAAS_SANDBOX_ALLOWED_CUSTOMER_IDS = "";
+    expect(previewOnlySandboxActionEnabled()).toBe(true);
+
+    const previewAdminHeaders = { Origin: process.env.APP_ORIGIN, Cookie: `${sessionCookie}=${adminToken}` };
+    const customerHeaders = { Origin: process.env.APP_ORIGIN, Cookie: `${customerSessionCookie}=${other.token}` };
+
+    expect(
+      await (await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, customerHeaders))).json(),
+    ).toEqual({ data: { enabled: false, mode: "disabled" } });
+    expect(
+      (await checkout(request("/api/checkout/asaas", input("blocked-before-grant", "pix"), customerHeaders))).status,
+    ).toBe(403);
+
+    const grantRes = await adminAllowlistPost(
+      request("/api/admin/asaas/allowlist", { customerAccountId: other.id, note: "Homologação Pix" }, previewAdminHeaders),
+    );
+    expect(grantRes.status).toBe(201);
+    const listRes = await adminAllowlistGet(request("/api/admin/asaas/allowlist", undefined, previewAdminHeaders));
+    expect(listRes.status).toBe(200);
+    const listData = (await listRes.json()).data as Array<{ id: string; allowedByGrant: boolean; allowed: boolean }>;
+    expect(listData.find((item) => item.id === other.id)).toMatchObject({ allowedByGrant: true, allowed: true });
+
+    // Customer now has preview_sandbox without admin cookie and can create + admin confirms Pix via HTTP route.
+    expect(
+      await (await asaasConfigRoute(request("/api/checkout/asaas/config", undefined, customerHeaders))).json(),
+    ).toEqual({ data: { enabled: true, mode: "preview_sandbox" } });
+    const stockBefore = await stock();
+    const createdRes = await checkout(request("/api/checkout/asaas", input("granted-customer-pix", "pix"), customerHeaders));
+    expect(createdRes.status).toBe(200);
+    const createdOrderId = (await createdRes.json()).data.order.id as string;
+    expect(await stock()).toBe(stockBefore - 1);
+
+    const confirmRes = await adminConfirmPixRoute(
+      request("/api/admin/asaas/confirm-pix", { orderId: createdOrderId }, previewAdminHeaders),
+    );
+    expect(confirmRes.status).toBe(200);
+    expect((await confirmRes.json()).data.order.status).toBe("paid");
+    expect(await stock()).toBe(stockBefore - 1);
+
+    // Revoking immediately blocks the customer again.
+    const revokeRes = await adminAllowlistDelete(
+      new NextRequest(process.env.APP_ORIGIN + "/api/admin/asaas/allowlist", {
+        method: "DELETE",
+        headers: { Host: "sandbox-preview.example.test", "Content-Type": "application/json", ...previewAdminHeaders },
+        body: JSON.stringify({ customerAccountId: other.id }),
+      }),
+    );
+    expect(revokeRes.status).toBe(200);
+    expect(
+      (await checkout(request("/api/checkout/asaas", input("blocked-after-revoke", "pix"), customerHeaders))).status,
+    ).toBe(403);
+
+    // 2. Production: both confirm-pix and allowlist routes are strictly impossible (403), even with ADMIN_ONLY sandbox.
+    process.env.VERCEL_ENV = "production";
+    process.env.APP_BACKEND_ENABLED = "1";
+    process.env.ADMIN_ENABLED = "1";
+    process.env.ASAAS_SANDBOX_ADMIN_ONLY = "1";
+    process.env.ASAAS_SANDBOX_DATABASE_URL = process.env.ASAAS_TEST_ISOLATED_DATABASE_URL!;
+    process.env.APP_ORIGIN = "https://tobaccohemp.vercel.app";
+    delete process.env.PREVIEW_BACKEND_ENABLED;
+    delete process.env.VERCEL_GIT_COMMIT_REF;
+    expect(previewOnlySandboxActionEnabled()).toBe(false);
+
+    const prodAdminHeaders = { Origin: process.env.APP_ORIGIN, Cookie: `${sessionCookie}=${adminToken}` };
+    expect(
+      (await adminConfirmPixRoute(request("/api/admin/asaas/confirm-pix", { orderId: createdOrderId }, prodAdminHeaders))).status,
+    ).toBe(403);
+    expect(
+      (await adminAllowlistGet(request("/api/admin/asaas/allowlist", undefined, prodAdminHeaders))).status,
+    ).toBe(403);
+    expect(
+      (await adminAllowlistPost(request("/api/admin/asaas/allowlist", { customerAccountId: other.id }, prodAdminHeaders))).status,
+    ).toBe(403);
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.env = saved;
   }
 });

@@ -1,4 +1,5 @@
 import type { Customer, AdminProduct, AdminProductImage } from "@/types/admin";
+import { notifyCatalogMutated } from "@/lib/catalog-sync";
 import { adminEndpoints } from "@/shared/contracts/admin";
 import type {
   AdminUser, Customer as WireCustomer, Product, ProductInput, InventoryItem,
@@ -98,34 +99,50 @@ export async function fetchProducts(): Promise<AdminProduct[]> {
   });
 }
 
+async function mutateCatalog<T>(operation: Promise<T>): Promise<T> {
+  const result = await operation;
+  notifyCatalogMutated();
+  return result;
+}
+
 export const updateStock = (id: string, quantity: number, reorderPoint: number) =>
-  request<InventoryItem>(`${adminEndpoints.inventory}/${encodeURIComponent(id)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ quantity, reorderPoint }),
-  });
+  mutateCatalog(
+    request<InventoryItem>(`${adminEndpoints.inventory}/${encodeURIComponent(id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ quantity, reorderPoint }),
+    }),
+  );
 
 export const createProduct = (input: ProductInput) =>
-  request<Product>(adminEndpoints.products, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  mutateCatalog(
+    request<Product>(adminEndpoints.products, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
 export const updateProduct = (id: string, input: ProductInput) =>
-  request<Product>(`${adminEndpoints.products}/${encodeURIComponent(id)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  mutateCatalog(
+    request<Product>(`${adminEndpoints.products}/${encodeURIComponent(id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
 export const archiveProduct = (id: string) =>
-  request<Product>(`${adminEndpoints.products}/${encodeURIComponent(id)}`, { method: "DELETE" });
+  mutateCatalog(
+    request<Product>(`${adminEndpoints.products}/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  );
 
 export const fetchCategories = () => request<Category[]>(adminEndpoints.categories);
 
 export const createCategory = (input: CategoryInput) =>
-  request<Category>(adminEndpoints.categories, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  mutateCatalog(
+    request<Category>(adminEndpoints.categories, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
 export const fetchOrders = (environment: "commercial" | "sandbox" = "commercial") =>
   request<Order[]>(`${adminEndpoints.orders}?environment=${encodeURIComponent(environment)}`);
@@ -134,54 +151,70 @@ export const fetchOrderDetail = (id: string) =>
   request<OrderDetail>(`${adminEndpoints.orders}/${encodeURIComponent(id)}`);
 
 export const createAdminOrder = (input: CreateOrderInput) =>
-  request<OrderDetail>(adminEndpoints.orders, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  mutateCatalog(
+    request<OrderDetail>(adminEndpoints.orders, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
 export const updateCategory = (slug: string, input: Partial<CategoryInput>) =>
-  request<Category>(`${adminEndpoints.categories}/${encodeURIComponent(slug)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  mutateCatalog(
+    request<Category>(`${adminEndpoints.categories}/${encodeURIComponent(slug)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
 export const updateOrderStatus = (id: string, input: UpdateOrderStatusInput) =>
-  request<OrderDetail>(`${adminEndpoints.orders}/${encodeURIComponent(id)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  mutateCatalog(
+    request<OrderDetail>(`${adminEndpoints.orders}/${encodeURIComponent(id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
 export const deleteCategory = (slug: string) =>
-  request<null>(`${adminEndpoints.categories}/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  mutateCatalog(
+    request<null>(`${adminEndpoints.categories}/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+  );
 
 export async function uploadProductImage(productId: string, file: File, alt = ""): Promise<AdminProductImage> {
   const form = new FormData();
   form.set("file", file);
   form.set("alt", alt);
-  const image = await request<AdminProductImage>(
-    `${adminEndpoints.products}/${encodeURIComponent(productId)}/images`,
-    { method: "POST", body: form },
+  const image = await mutateCatalog(
+    request<AdminProductImage>(
+      `${adminEndpoints.products}/${encodeURIComponent(productId)}/images`,
+      { method: "POST", body: form },
+    ),
   );
   return { id: image.id, url: image.url, alt: image.alt, position: image.position };
 }
 
 export const reorderProductImages = (productId: string, images: { id: string; position: number }[]) =>
-  request<AdminProductImage[]>(`${adminEndpoints.products}/${encodeURIComponent(productId)}/images`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ images }),
-  });
+  mutateCatalog(
+    request<AdminProductImage[]>(`${adminEndpoints.products}/${encodeURIComponent(productId)}/images`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ images }),
+    }),
+  );
 
 export const deleteProductImage = (productId: string, imageId: string) =>
-  request<null>(`${adminEndpoints.products}/${encodeURIComponent(productId)}/images/${encodeURIComponent(imageId)}`, {
-    method: "DELETE",
-  });
+  mutateCatalog(
+    request<null>(`${adminEndpoints.products}/${encodeURIComponent(productId)}/images/${encodeURIComponent(imageId)}`, {
+      method: "DELETE",
+    }),
+  );
 
 export async function replaceProductImage(productId: string, imageId: string, file: File): Promise<AdminProductImage> {
   const form = new FormData();
   form.set("file", file);
-  const image = await request<AdminProductImage>(
-    `${adminEndpoints.products}/${encodeURIComponent(productId)}/images/${encodeURIComponent(imageId)}`,
-    { method: "PATCH", body: form },
+  const image = await mutateCatalog(
+    request<AdminProductImage>(
+      `${adminEndpoints.products}/${encodeURIComponent(productId)}/images/${encodeURIComponent(imageId)}`,
+      { method: "PATCH", body: form },
+    ),
   );
   return { id: image.id, url: image.url, alt: image.alt, position: image.position };
 }

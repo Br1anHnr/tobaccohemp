@@ -315,6 +315,18 @@ migrations.push(
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_label TEXT NOT NULL DEFAULT '';
     `,
   },
+  {
+    id: "010_asaas_preview_controls",
+    sql: `
+      ALTER TABLE asaas_sandbox_attempts ADD COLUMN IF NOT EXISTS pix_qr_code JSONB;
+      CREATE TABLE IF NOT EXISTS asaas_sandbox_customer_grants (
+        customer_account_id TEXT PRIMARY KEY REFERENCES customer_accounts(id) ON DELETE CASCADE,
+        granted_by TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `,
+  },
 );
 
 let running: Promise<void> | undefined;

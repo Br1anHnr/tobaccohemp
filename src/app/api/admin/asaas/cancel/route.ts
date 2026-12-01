@@ -6,6 +6,7 @@ import { adminCancelSandboxAttempt } from "@/modules/orders/infrastructure/asaas
 import { objectInput, textInput } from "@/shared/server/validation";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export const POST = adminRoute(async (request, user) => {
   const raw = await jsonInput(request);
   const input = objectInput(raw, ["orderId", "reason"], true);

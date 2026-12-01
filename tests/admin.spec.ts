@@ -27,7 +27,7 @@ test.beforeEach(async ({ page }) => {
       currency: "BRL",
       isDemo: true,
       eligibilityStatus: "eligible_demo",
-      expiresAt: "2026-12-01T00:30:00.000Z",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       createdAt: "2026-11-15T12:00:00.000Z",
       updatedAt: "2026-11-15T12:00:00.000Z",
       items: [
@@ -86,7 +86,7 @@ test.beforeEach(async ({ page }) => {
       currency: "BRL",
       isDemo: true,
       eligibilityStatus: "eligible_demo",
-      expiresAt: "2026-12-01T00:30:00.000Z",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       createdAt: "2026-11-14T10:00:00.000Z",
       updatedAt: "2026-11-14T10:15:00.000Z",
       items: [
@@ -175,7 +175,7 @@ test.beforeEach(async ({ page }) => {
         currency: "BRL" as const,
         isDemo: true,
         eligibilityStatus: "eligible_demo" as const,
-        expiresAt: "2026-12-01T00:30:00.000Z",
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
         createdAt: "2026-11-15T14:00:00.000Z",
         updatedAt: "2026-11-15T14:00:00.000Z",
         items: [{ id: "item-3", orderId: `ord-${orders.length + 1}`, productId: "kit", sku: "KIT-001", productName: "Kit Urban", categorySlug: "kits", variant: "", quantity: body.items[0]?.quantity ?? 1, unitPriceCents: 8990, lineTotalCents: 8990 * (body.items[0]?.quantity ?? 1), eligible: true }],

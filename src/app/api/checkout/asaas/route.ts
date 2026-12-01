@@ -8,6 +8,7 @@ import { requireSandboxCustomer } from "@/modules/orders/infrastructure/asaas-cu
 import { createSandboxPayment, customerSandboxPayment } from "@/modules/orders/infrastructure/asaas-sandbox";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export const POST = customerRoute(async (request, account) => {
   await requireSandboxCustomer(account!.id);
   const payload = objectInput(await jsonInput(request), ["items", "paymentMethod", "idempotencyKey", "delivery", "contact", "shippingMethod"], true);

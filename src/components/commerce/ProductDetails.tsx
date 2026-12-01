@@ -2,16 +2,25 @@
 import { useState } from "react";
 import Image from "next/image";
 import { Check, Package } from "lucide-react";
+import { useCatalog } from "@/store/catalog-store";
 import type { Product } from "@/types/product";
 import { Price } from "./Price";
 import { QuantitySelector } from "./QuantitySelector";
 import { AddToCartButton } from "./AddToCartButton";
-export function ProductDetails({ product }: { product: Product }) {
+export function ProductDetails({ product: initialProduct }: { product: Product }) {
+  const liveProduct = useCatalog((s) =>
+    s.hydrated ? s.products.find((item) => item.id === initialProduct.id) : undefined,
+  );
+  const product = liveProduct ?? initialProduct;
   const [quantity, setQuantity] = useState(1);
-  const [variant, setVariant] = useState(product.variants?.[0]);
+  const [selectedVariant, setVariant] = useState(product.variants?.[0]);
+  const variant =
+    selectedVariant && product.variants?.includes(selectedVariant)
+      ? selectedVariant
+      : product.variants?.[0];
   const gallery = product.gallery?.length ? product.gallery : product.image ? [product.image] : [];
-  const [image, setImage] = useState(gallery[0] ?? "");
-  const activeImage = image || gallery[0] || "";
+  const [selectedImage, setImage] = useState(gallery[0] ?? "");
+  const activeImage = (selectedImage && gallery.includes(selectedImage) ? selectedImage : gallery[0]) ?? "";
   return (
     <div className="product-detail">
       <div className="product-gallery">

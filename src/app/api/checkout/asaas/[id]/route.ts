@@ -8,6 +8,7 @@ import { requireSandboxCustomer } from "@/modules/orders/infrastructure/asaas-cu
 import { customerSandboxPayment, sandboxPaymentView } from "@/modules/orders/infrastructure/asaas-sandbox";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
   return customerRoute(async (req, account) => {

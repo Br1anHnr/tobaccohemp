@@ -121,8 +121,9 @@ export function AsaasSandboxCheckout({
   }, [callbackOrderId, canAccessPayment, load]);
 
   const paymentStatus = payment?.order.status;
+  const shouldAutoPoll = (isCustomerSandbox || mode === "preview_sandbox") && canAccessPayment && paymentStatus === "pending_payment";
   useEffect(() => {
-    if (!isCustomerSandbox || !canAccessPayment || paymentStatus !== "pending_payment") return;
+    if (!shouldAutoPoll) return;
     const id = orderId.current;
     if (!id) return;
     const controller = new AbortController();
@@ -132,9 +133,9 @@ export function AsaasSandboxCheckout({
       }
     };
     const interval = window.setInterval(refresh, 5_000);
-    const timeout = window.setTimeout(() => window.clearInterval(interval), 60_000);
+    const timeout = window.setTimeout(() => window.clearInterval(interval), 120_000);
     return () => { window.clearInterval(interval); window.clearTimeout(timeout); controller.abort(); };
-  }, [canAccessPayment, isCustomerSandbox, load, paymentStatus]);
+  }, [load, shouldAutoPoll]);
 
   async function create() {
     if (lock.current) return;
@@ -308,7 +309,7 @@ export function AsaasSandboxCheckout({
 
               {showPixFallbackNotice && (
                 <p role="status">
-                  Pedido registrado. O QR Code Pix está temporariamente indisponível nesta conta de testes; atualize o status abaixo ou tente novamente após ativação da chave Pix.
+                  Pedido registrado sem duplicar a cobrança. O QR Code Pix demorou para responder no Asaas Sandbox; aguarde a atualização automática ou clique em &ldquo;Atualizar status do pedido&rdquo; abaixo.
                 </p>
               )}
               {payment.order.paymentMethod === "card" && payment.warning && (

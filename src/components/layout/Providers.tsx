@@ -1,9 +1,15 @@
 "use client";
 import { useEffect, useRef, type ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { MotionConfig } from "motion/react";
 import { useCart } from "@/store/cart-store";
 import { useAccount } from "@/store/account-store";
 import { useCatalog } from "@/store/catalog-store";
+import {
+  CATALOG_SYNC_CHANNEL,
+  CATALOG_SYNC_STORAGE_KEY,
+  computeCatalogSignature,
+} from "@/lib/catalog-sync";
 import type { StorefrontCatalogStatus } from "@/lib/storefront";
 import type { Product } from "@/types/product";
 import type { Category } from "@/types/category";
@@ -73,9 +79,14 @@ export function Providers({
   authAvailable?: boolean;
 }) {
   const storageError = useCart((s) => s.storageError);
+  const router = useRouter();
+  const pathname = usePathname();
   const appliedCustomerKey = useRef<string | null>(null);
   const sessionInitialized = useRef(false);
   const cartBooted = useRef(false);
+  const catalogSignature = useRef<string>(computeCatalogSignature(products, categories));
+  const catalogServerVersion = useRef<string>("");
+  const syncingCatalog = useRef(false);
   const initialCustomerKey = initialCustomer
     ? JSON.stringify([
         initialCustomer.name,
@@ -89,6 +100,7 @@ export function Providers({
   useEffect(() => {
     // Seed the runtime catalog before rehydrating the cart, whose `merge`
     // validates persisted items against the product list.
+    catalogSignature.current = computeCatalogSignature(products, categories);
     useCatalog.getState().setCatalog(products, categories, catalogStatus);
     if (!cartBooted.current) {
       cartBooted.current = true;
@@ -123,6 +135,110 @@ export function Providers({
     }
     useAccount.setState({ hydrated: true });
   }, [products, categories, catalogStatus, initialCustomer, initialCustomerKey, authAvailable]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const skipRouterRefresh =
+      pathname === "/checkout" ||
+      pathname === "/conta/entrar" ||
+      pathname === "/conta/cadastro" ||
+      pathname === "/conta/redefinir-senha";
+
+    const syncCatalog = async (force = false) => {
+      if (syncingCatalog.current) return;
+      if (!force && document.visibilityState !== "visible") return;
+      syncingCatalog.current = true;
+      try {
+        const query = catalogServerVersion.current
+          ? `?version=${encodeURIComponent(catalogServerVersion.current)}`
+          : "";
+        const response = await fetch(`/api/storefront/catalog${query}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok || controller.signal.aborted) return;
+        const body = await response.json().catch(() => null);
+        const data = body?.data as
+          | {
+              changed?: boolean;
+              version?: string;
+              status?: StorefrontCatalogStatus;
+              products?: Product[];
+              categories?: Category[];
+            }
+          | undefined;
+        if (!data || controller.signal.aborted) return;
+        if (typeof data.version === "string" && data.version) {
+          catalogServerVersion.current = data.version;
+        }
+        if (
+          data.changed &&
+          data.status === "ok" &&
+          Array.isArray(data.products) &&
+          Array.isArray(data.categories)
+        ) {
+          const nextSig = computeCatalogSignature(data.products, data.categories);
+          if (nextSig !== catalogSignature.current) {
+            catalogSignature.current = nextSig;
+            useCatalog.getState().setCatalog(data.products, data.categories, "ok");
+            if (!skipRouterRefresh) {
+              router.refresh();
+            }
+          }
+        }
+      } catch {
+        /* Background catalog sync is best-effort. */
+      } finally {
+        syncingCatalog.current = false;
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void syncCatalog();
+    };
+    const onFocus = () => {
+      void syncCatalog();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === CATALOG_SYNC_STORAGE_KEY) {
+        catalogServerVersion.current = "";
+        void syncCatalog(true);
+      }
+    };
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if ("BroadcastChannel" in window) {
+        channel = new BroadcastChannel(CATALOG_SYNC_CHANNEL);
+        channel.onmessage = () => {
+          catalogServerVersion.current = "";
+          void syncCatalog(true);
+        };
+      }
+    } catch {
+      channel = null;
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("storage", onStorage);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void syncCatalog();
+    }, 15_000);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("storage", onStorage);
+      try {
+        channel?.close();
+      } catch {
+        /* Ignore close errors. */
+      }
+    };
+  }, [pathname, router]);
   return (
     <MotionConfig reducedMotion="user">
       {children}

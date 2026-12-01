@@ -14,13 +14,14 @@ const columns: Column<Customer>[] = [
   {
     key: "name",
     header: "Cliente",
-    searchText: (c) => `${c.name} ${c.email} ${c.phone} ${c.city}`,
+    searchText: (c) => `${c.name} ${c.email} ${c.phone} ${c.city} ${c.id}`,
     render: (c) => (
       <>
         <span className="cell-primary">{c.name}</span>
         <span className="cell-sub">
           {c.email}
           {c.phone ? ` · ${formatPhone(c.phone)}` : ""}
+          {c.id ? ` · ID: ${c.id}` : ""}
         </span>
       </>
     ),

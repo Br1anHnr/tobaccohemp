@@ -6,6 +6,7 @@ import { adminReconcileSandbox } from "@/modules/orders/infrastructure/asaas-san
 import { objectInput, textInput } from "@/shared/server/validation";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export const POST = adminRoute(async request => {
   const input = objectInput(await jsonInput(request), ["orderId"]);
   await ensureSandboxSchema();

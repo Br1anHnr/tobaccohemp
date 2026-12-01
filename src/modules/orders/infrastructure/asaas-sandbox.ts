@@ -7,9 +7,22 @@ import { sandboxPool, type Db } from "@/shared/server/database";
 import { AdminError } from "@/shared/server/validation";
 import { createOrderInput } from "../domain/order-input";
 import { cancelSandboxOrder, createOrder, getOrderDetail, reconcileSandboxOrder } from "./orders";
-import { AsaasClient, AsaasProviderError, checkoutUrl, resourceId, sandboxConfig } from "./asaas-client";
+import {
+  AsaasClient,
+  AsaasProviderError,
+  checkoutUrl,
+  previewOnlySandboxActionEnabled,
+  resourceId,
+  sandboxConfig,
+} from "./asaas-client";
 
 export const ASAAS_EVENTS = ["PAYMENT_CREATED", "PAYMENT_UPDATED", "PAYMENT_CONFIRMED", "PAYMENT_RECEIVED", "PAYMENT_OVERDUE", "PAYMENT_DELETED", "PAYMENT_RESTORED", "PAYMENT_REFUNDED", "PAYMENT_PARTIALLY_REFUNDED", "PAYMENT_REFUND_IN_PROGRESS", "PAYMENT_REFUND_DENIED", "PAYMENT_CHARGEBACK_REQUESTED", "PAYMENT_CHARGEBACK_DISPUTE", "PAYMENT_AWAITING_CHARGEBACK_REVERSAL", "CHECKOUT_CREATED", "CHECKOUT_PAID", "CHECKOUT_CANCELED", "CHECKOUT_EXPIRED"] as const;
+export interface PixQrCodeData {
+  encodedImage: string;
+  payload: string;
+  expirationDate: string;
+}
+
 type Attempt = {
   order_id: string;
   external_reference: string;
@@ -23,6 +36,7 @@ type Attempt = {
   last_error_status?: number | null;
   last_error_at?: string | null;
   checkout_details?: CheckoutDetails | null;
+  pix_qr_code?: PixQrCodeData | null;
 };
 
 type CheckoutDetails = {
@@ -121,6 +135,7 @@ export async function createSandboxPayment(
     await tx.query("UPDATE asaas_sandbox_attempts SET state='creating',updated_at=now() WHERE order_id=$1", [orderId]);
     return true;
   });
+  let createdFresh = false;
   if (send) {
     try {
       const order = await getOrderDetail(orderId, sandboxPool());
@@ -139,12 +154,20 @@ export async function createSandboxPayment(
           ...(options.prefillSyntheticCustomer && /^cus_[A-Za-z0-9]+$/.test(config.customer) ? { customer: config.customer } : {}),
           items: order.items.map(i => ({ name: i.productName, quantity: i.quantity, value: i.unitPriceCents / 100 })) });
       const id = resourceId(response.id);
+      const initialProviderStatus =
+        input.paymentMethod === "pix" && typeof response.status === "string" && /^[A-Z_]{1,64}$/.test(response.status)
+          ? response.status
+          : null;
       await transaction(async tx => {
         const existing = await attempt(tx, orderId);
         if (existing.provider_id && existing.provider_id !== id) throw new AdminError(409,"ASAAS_DIVERGENCE","Associação divergente.");
-        await tx.query("UPDATE asaas_sandbox_attempts SET provider_id=$2,payment_id=$3,state='ready',last_error_code=NULL,last_error_status=NULL,last_error_at=NULL,updated_at=now() WHERE order_id=$1", [orderId,id,input.paymentMethod === "pix" ? id : null]);
+        await tx.query(
+          "UPDATE asaas_sandbox_attempts SET provider_id=$2,payment_id=$3,state='ready',last_provider_status=COALESCE($4,last_provider_status),last_error_code=NULL,last_error_status=NULL,last_error_at=NULL,updated_at=now() WHERE order_id=$1",
+          [orderId, id, input.paymentMethod === "pix" ? id : null, initialProviderStatus],
+        );
         await tx.query("UPDATE orders SET provider_reference=$2,checkout_url=$3,updated_at=now() WHERE id=$1 AND payment_provider='asaas' AND is_demo=false", [orderId,id,input.paymentMethod === "card" ? checkoutUrl(id) : null]);
       });
+      createdFresh = true;
     } catch (error) {
       const diag = diagnosticFromError(error, "PROVIDER_CREATE_FAILED");
       await sandboxPool().query(
@@ -154,7 +177,10 @@ export async function createSandboxPayment(
       // Return the durable order handle so the user can reconcile this exact attempt.
     }
   }
-  return sandboxPaymentView(orderId, accountId, client, { requireAdminMode: options.requireAdminMode });
+  return sandboxPaymentView(orderId, accountId, client, {
+    requireAdminMode: options.requireAdminMode,
+    skipReconcile: createdFresh,
+  });
 }
 
 function dataList(value: Record<string, unknown>) {
@@ -324,11 +350,101 @@ export async function adminCancelSandboxAttempt(
   });
 }
 
+function parseValidPixQr(qr: unknown): PixQrCodeData | null {
+  if (!qr || typeof qr !== "object" || Array.isArray(qr)) return null;
+  const candidate = qr as Record<string, unknown>;
+  if (
+    typeof candidate.encodedImage !== "string" ||
+    !/^[A-Za-z0-9+/=]+$/.test(candidate.encodedImage) ||
+    candidate.encodedImage.length > 500_000 ||
+    typeof candidate.payload !== "string" ||
+    candidate.payload.length === 0 ||
+    candidate.payload.length > 10_000 ||
+    typeof candidate.expirationDate !== "string" ||
+    candidate.expirationDate.length === 0
+  ) {
+    return null;
+  }
+  return {
+    encodedImage: candidate.encodedImage,
+    payload: candidate.payload,
+    expirationDate: candidate.expirationDate,
+  };
+}
+
+function isCachedPixQrFresh(qr: unknown): qr is PixQrCodeData {
+  const parsed = parseValidPixQr(qr);
+  if (!parsed) return false;
+  // Asaas returns "YYYY-MM-DD HH:mm:ss" (BRT) or ISO string. Reuse only when safely in the future.
+  const normalized = parsed.expirationDate.includes("T")
+    ? parsed.expirationDate
+    : `${parsed.expirationDate.replace(" ", "T")}-03:00`;
+  const expiresMs = Date.parse(normalized);
+  return Number.isFinite(expiresMs) && expiresMs > Date.now() + 60_000;
+}
+
+/**
+ * Preview-only admin trigger for the official Asaas Sandbox confirmation endpoint
+ * (`POST /sandbox/payment/{id}/confirm`), followed by authoritative GET reconciliation.
+ * Impossible to invoke in Production.
+ */
+export async function adminConfirmSandboxPix(
+  id: string,
+  client = new AsaasClient(),
+) {
+  if (!previewOnlySandboxActionEnabled()) {
+    throw new AdminError(
+      403,
+      "SANDBOX_CONFIRM_FORBIDDEN",
+      "A confirmação oficial de Pix Sandbox é restrita ao Preview isolado.",
+    );
+  }
+  sandboxConfig("admin");
+  const db = sandboxPool();
+  const lookup = await db.query<{
+    customer_account_id: string | null;
+    status: string;
+    method: string;
+    payment_id: string | null;
+  }>(
+    `SELECT o.customer_account_id, o.status, a.method, a.payment_id
+       FROM orders o
+       JOIN asaas_sandbox_attempts a ON a.order_id = o.id
+      WHERE o.id = $1 AND o.payment_provider = 'asaas' AND o.is_demo = false`,
+    [id],
+  );
+  const row = lookup.rows[0];
+  if (!row || !row.customer_account_id) {
+    throw new AdminError(404, "NOT_FOUND", "Pedido Sandbox não encontrado.");
+  }
+  if (row.method !== "pix") {
+    throw new AdminError(422, "SANDBOX_CONFIRM_PIX_ONLY", "A confirmação Sandbox é permitida apenas para pedidos Pix.");
+  }
+  if (row.status === "paid") {
+    return adminReconcileSandbox(id, client);
+  }
+  if (row.status !== "pending_payment") {
+    throw new AdminError(409, "SANDBOX_CONFIRM_INVALID_STATUS", "Apenas pedidos Pix aguardando pagamento podem ser confirmados.");
+  }
+  if (!row.payment_id) {
+    throw new AdminError(409, "SANDBOX_PAYMENT_ID_MISSING", "Reconcilie o pedido antes de confirmar no Asaas Sandbox.");
+  }
+
+  await client.request(
+    `/sandbox/payment/${resourceId(row.payment_id)}/confirm`,
+    undefined,
+    "POST",
+    { timeoutMs: 25_000, allowSandboxConfirm: true },
+  );
+
+  return adminReconcileSandbox(id, client);
+}
+
 export async function sandboxPaymentView(
   id: string,
   accountId: string,
   client = new AsaasClient(),
-  options: { allowAnyOwner?: boolean; requireAdminMode?: boolean } = {},
+  options: { allowAnyOwner?: boolean; requireAdminMode?: boolean; skipReconcile?: boolean } = {},
 ) {
   sandboxConfig(options.requireAdminMode ? "admin" : "any");
   const db = sandboxPool();
@@ -338,13 +454,15 @@ export async function sandboxPaymentView(
   if (!result.rows.length) throw new AdminError(404, "NOT_FOUND", "Pedido Sandbox não encontrado.");
   let warning: string | undefined;
   let diagnostic: SandboxDiagnostic | undefined;
-  try { await transaction(async tx => { const a = await attempt(tx, id); await reconcile(tx, a, client, undefined, true); }); }
-  catch (error) {
-    if (!(error instanceof AdminError)) throw error;
-    warning = error.code;
-    diagnostic = diagnosticFromError(error, error.code);
-    await recordAttemptDiagnostic(db, id, diagnostic);
-    if (error.status === 409) await db.query("UPDATE asaas_sandbox_attempts SET state='review' WHERE order_id=$1", [id]);
+  if (!options.skipReconcile) {
+    try { await transaction(async tx => { const a = await attempt(tx, id); await reconcile(tx, a, client, undefined, true); }); }
+    catch (error) {
+      if (!(error instanceof AdminError)) throw error;
+      warning = error.code;
+      diagnostic = diagnosticFromError(error, error.code);
+      await recordAttemptDiagnostic(db, id, diagnostic);
+      if (error.status === 409) await db.query("UPDATE asaas_sandbox_attempts SET state='review' WHERE order_id=$1", [id]);
+    }
   }
   const order = await getOrderDetail(id, db);
   const a = (await db.query("SELECT * FROM asaas_sandbox_attempts WHERE order_id=$1", [id])).rows[0] as Attempt;
@@ -361,16 +479,30 @@ export async function sandboxPaymentView(
         )
       ).rows as Array<{ productId: string; productName: string; quantity: number }>
     : [];
-  let pix: { encodedImage: string; payload: string; expirationDate: string } | undefined;
+  let pix: PixQrCodeData | undefined;
   if (a.method === "pix" && a.payment_id && order.status === "pending_payment" && a.state === "ready" && !warning) {
-    try {
-      const qr = await client.request(`/payments/${resourceId(a.payment_id)}/pixQrCode`);
-      if (typeof qr.encodedImage !== "string" || !/^[A-Za-z0-9+/=]+$/.test(qr.encodedImage) || qr.encodedImage.length > 500_000 || typeof qr.payload !== "string" || qr.payload.length > 10_000 || typeof qr.expirationDate !== "string") throw new AdminError(502,"ASAAS_QR_INVALID","QR Pix indisponível.");
-      pix = { encodedImage: qr.encodedImage, payload: qr.payload, expirationDate: qr.expirationDate };
-    } catch (error) {
-      warning = "ASAAS_QR_UNAVAILABLE";
-      diagnostic = diagnosticFromError(error, "ASAAS_QR_UNAVAILABLE");
-      await recordAttemptDiagnostic(db, id, diagnostic);
+    if (isCachedPixQrFresh(a.pix_qr_code)) {
+      pix = a.pix_qr_code;
+    } else {
+      try {
+        const qr = await client.request(
+          `/payments/${resourceId(a.payment_id)}/pixQrCode`,
+          undefined,
+          "GET",
+          { timeoutMs: 25_000, retryIdempotentGet: true },
+        );
+        const parsedQr = parseValidPixQr(qr);
+        if (!parsedQr) throw new AdminError(502, "ASAAS_QR_INVALID", "QR Pix indisponível.");
+        pix = parsedQr;
+        await db.query(
+          "UPDATE asaas_sandbox_attempts SET pix_qr_code=$2,last_error_code=NULL,last_error_status=NULL,last_error_at=NULL,updated_at=now() WHERE order_id=$1",
+          [id, JSON.stringify(parsedQr)],
+        );
+      } catch (error) {
+        warning = "ASAAS_QR_UNAVAILABLE";
+        diagnostic = diagnosticFromError(error, "ASAAS_QR_UNAVAILABLE");
+        await recordAttemptDiagnostic(db, id, diagnostic);
+      }
     }
   }
   if (!diagnostic && (warning || a.state === "uncertain" || a.state === "review") && a.last_error_code) {
@@ -505,6 +637,9 @@ export async function sandboxDashboard() {
   return {
     environment: "sandbox" as const,
     notice: "Testes sintéticos sem receita real",
+    canConfirmSandboxPix: previewOnlySandboxActionEnabled(),
+    canManageCustomerAllowlist: previewOnlySandboxActionEnabled(),
+    allowedProductIds: ids,
     summary: summary.rows,
     attempts: attempts.rows,
     history: history.rows,

@@ -9,6 +9,7 @@ import { AdminError } from "@/shared/server/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const ALLOWED_CALLBACK_PATHS = new Set(["/admin/teste-pagamento", "/checkout"]);
 

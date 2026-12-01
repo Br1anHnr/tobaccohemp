@@ -259,6 +259,68 @@ function OrderDetailBody({
         )}
       </section>}
 
+      <section className="order-detail-section" aria-label="Movimentação de estoque">
+        <h3>Movimentação de estoque</h3>
+        {detail.history.some(
+          (entry) =>
+            (Array.isArray(entry.metadata?.stockMovements) && entry.metadata.stockMovements.length > 0) ||
+            typeof entry.metadata?.stockAction === "string",
+        ) ? (
+          <ul className="order-history-list">
+            {detail.history.flatMap((entry) => {
+              const action = typeof entry.metadata?.stockAction === "string" ? entry.metadata.stockAction : "";
+              const movements = Array.isArray(entry.metadata?.stockMovements)
+                ? (entry.metadata.stockMovements as StockMovement[])
+                : [];
+              if (movements.length > 0) {
+                return movements.map((movement) => {
+                  const matchedItems = detail.items.filter((item) => item.productId === movement.productId);
+                  const primary = matchedItems[0];
+                  const variantLabel = matchedItems
+                    .map((item) => item.variant)
+                    .filter(Boolean)
+                    .join(", ");
+                  const delta = Math.abs(movement.before - movement.after);
+                  return (
+                    <li key={`${entry.id}-${movement.productId}`}>
+                      <div className="order-history-list__head">
+                        <strong>
+                          {primary?.productName ?? movement.productId} · {STOCK_ACTION_LABEL[action] ?? "Movimentação"}
+                        </strong>
+                        <span>{dateTimeFormat.format(new Date(entry.createdAt))}</span>
+                      </div>
+                      <p>
+                        Pedido {detail.orderNumber} · SKU {primary?.sku ?? "—"}
+                        {variantLabel ? ` · Variante: ${variantLabel}` : " · Variante: Padrão"}
+                      </p>
+                      <span className="cell-sub">
+                        Anterior: {movement.before} un. · Reservada/movimentada: {delta} un. · Final: {movement.after} un.
+                      </span>
+                    </li>
+                  );
+                });
+              }
+              if (action === "committed") {
+                return [
+                  <li key={`${entry.id}-committed`}>
+                    <div className="order-history-list__head">
+                      <strong>Baixa definitiva confirmada (sem baixa dupla)</strong>
+                      <span>{dateTimeFormat.format(new Date(entry.createdAt))}</span>
+                    </div>
+                    <p>
+                      Pedido {detail.orderNumber} · Reserva inicial convertida em baixa definitiva sem nova dedução de estoque.
+                    </p>
+                  </li>,
+                ];
+              }
+              return [];
+            })}
+          </ul>
+        ) : (
+          <p className="cell-sub">Nenhuma movimentação de estoque registrada para este pedido.</p>
+        )}
+      </section>
+
       <section className="order-detail-section" aria-label="Histórico de status">
         <h3>Histórico de transições</h3>
         <ol className="order-history-list">
@@ -274,12 +336,17 @@ function OrderDetailBody({
               </div>
               <p>{entry.reason}</p>
               {Array.isArray(entry.metadata?.stockMovements) &&
-                (entry.metadata.stockMovements as StockMovement[]).map(movement => (
-                  <p key={movement.productId}>
-                    {detail.items.find(item => item.productId === movement.productId)?.productName ?? movement.productId}
-                    {" · "}{movement.before} → {movement.after} un.
-                  </p>
-                ))}
+                (entry.metadata.stockMovements as StockMovement[]).map(movement => {
+                  const matched = detail.items.find(item => item.productId === movement.productId);
+                  const delta = Math.abs(movement.before - movement.after);
+                  return (
+                    <p key={movement.productId}>
+                      {matched?.productName ?? movement.productId}
+                      {matched?.sku ? ` (SKU ${matched.sku}${matched.variant ? ` · ${matched.variant}` : ""})` : ""}
+                      {" · "}{movement.before} → {movement.after} un. (Δ {delta} un.)
+                    </p>
+                  );
+                })}
               <span className="cell-sub">
                 Origem: {ACTOR_LABEL[entry.actorType] ?? entry.actorType}
                 {entry.actorId ? ` · ${entry.actorId}` : ""}

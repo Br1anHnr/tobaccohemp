@@ -62,6 +62,18 @@ export function isProductionAdminSandbox() {
   );
 }
 
+/**
+ * Strictly Preview-only (or local test/dev) Sandbox actions such as official
+ * Asaas Sandbox Pix confirmation and admin-managed per-ID customer allowlist.
+ * Impossible to enable in Vercel Production regardless of environment flags.
+ */
+export function previewOnlySandboxActionEnabled() {
+  if (process.env.VERCEL_ENV === "production" || isProductionAdminSandbox()) {
+    return false;
+  }
+  return sandboxEnabled();
+}
+
 export function sandboxConfig(mode: "public" | "admin" | "any" = "any") {
   const key = process.env.ASAAS_SANDBOX_API_KEY ?? "";
   const token = process.env.ASAAS_SANDBOX_WEBHOOK_TOKEN ?? "";
@@ -118,54 +130,93 @@ function extractProviderCode(status: number, payload: unknown): string {
   return `HTTP_${status}`;
 }
 
+export interface AsaasRequestOptions {
+  timeoutMs?: number;
+  retryIdempotentGet?: boolean;
+  allowSandboxConfirm?: boolean;
+}
+
+const DEFAULT_ASAAS_TIMEOUT_MS = 25_000;
+const IDEMPOTENT_GET_RETRY_DELAY_MS = 600;
+
+function isTransientReadFailure(error: AsaasProviderError): boolean {
+  if (error.providerCode === "TIMEOUT" || error.providerCode === "NETWORK_ERROR") {
+    return true;
+  }
+  return error.httpStatus === null || error.httpStatus === 429 || error.httpStatus >= 500;
+}
+
 export class AsaasClient {
   constructor(private readonly transport: typeof fetch = fetch) {}
 
-  async request(path: string, body?: Record<string, unknown>, method = body ? "POST" : "GET"): Promise<Record<string, unknown>> {
+  async request(
+    path: string,
+    body?: Record<string, unknown>,
+    method = body ? "POST" : "GET",
+    options: AsaasRequestOptions = {},
+  ): Promise<Record<string, unknown>> {
     const { key } = sandboxConfig();
-    if (!/^\/(payments(?:[/?]|$)|checkouts(?:\/[A-Za-z0-9_-]+\/cancel)?$)/.test(path)) throw new Error("Unsupported Asaas resource");
-    let httpStatus: number | null = null;
-    let providerCode = "NETWORK_ERROR";
-    try {
-      const response = await this.transport(`${ASAAS_SANDBOX_BASE}${path}`, {
-        method, redirect: "error", cache: "no-store",
-        signal: AbortSignal.timeout(10_000),
-        headers: { access_token: key, "Content-Type": "application/json", "User-Agent": "TobaccoHemp-Sandbox/1.0" },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-      httpStatus = response.status;
-      if (!response.ok) {
-        const errPayload: unknown = await response.json().catch(() => null);
-        providerCode = extractProviderCode(response.status, errPayload);
-        throw new AsaasProviderError(httpStatus, providerCode);
-      }
-      const value: unknown = await response.json().catch(() => null);
-      if (!value || typeof value !== "object" || Array.isArray(value)) {
-        providerCode = "INVALID_RESPONSE";
-        throw new AsaasProviderError(httpStatus, providerCode);
-      }
-      return value as Record<string, unknown>;
-    } catch (error) {
-      if (error instanceof AsaasProviderError) {
+    const isStandardResource = /^\/(payments(?:[/?]|$)|checkouts(?:\/[A-Za-z0-9_-]+\/cancel)?$)/.test(path);
+    const isPreviewSandboxConfirm =
+      options.allowSandboxConfirm === true &&
+      method === "POST" &&
+      previewOnlySandboxActionEnabled() &&
+      /^\/sandbox\/payment\/[A-Za-z0-9_-]{1,150}\/confirm$/.test(path);
+    if (!isStandardResource && !isPreviewSandboxConfirm) {
+      throw new Error("Unsupported Asaas resource");
+    }
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_ASAAS_TIMEOUT_MS;
+    const canRetryGet = method === "GET" && options.retryIdempotentGet !== false;
+    const maxAttempts = canRetryGet ? 2 : 1;
+
+    for (let attemptIndex = 0; attemptIndex < maxAttempts; attemptIndex++) {
+      let httpStatus: number | null = null;
+      let providerCode = "NETWORK_ERROR";
+      try {
+        const response = await this.transport(`${ASAAS_SANDBOX_BASE}${path}`, {
+          method, redirect: "error", cache: "no-store",
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { access_token: key, "Content-Type": "application/json", "User-Agent": "TobaccoHemp-Sandbox/1.0" },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+        httpStatus = response.status;
+        if (!response.ok) {
+          const errPayload: unknown = await response.json().catch(() => null);
+          providerCode = extractProviderCode(response.status, errPayload);
+          throw new AsaasProviderError(httpStatus, providerCode);
+        }
+        const value: unknown = await response.json().catch(() => null);
+        if (!value || typeof value !== "object" || Array.isArray(value)) {
+          providerCode = "INVALID_RESPONSE";
+          throw new AsaasProviderError(httpStatus, providerCode);
+        }
+        return value as Record<string, unknown>;
+      } catch (error) {
+        const providerError =
+          error instanceof AsaasProviderError
+            ? error
+            : new AsaasProviderError(
+                httpStatus,
+                error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+                  ? "TIMEOUT"
+                  : providerCode,
+              );
+        // No provider response bodies, request bodies, PII or keys in errors/logs.
         console.error("[asaas-sandbox] provider_error", {
           method,
           path: path.split("?")[0],
-          httpStatus: error.httpStatus,
-          providerCode: error.providerCode,
+          httpStatus: providerError.httpStatus,
+          providerCode: providerError.providerCode,
+          attempt: attemptIndex + 1,
         });
-        throw error;
+        if (attemptIndex + 1 < maxAttempts && isTransientReadFailure(providerError)) {
+          await new Promise((resolve) => setTimeout(resolve, IDEMPOTENT_GET_RETRY_DELAY_MS));
+          continue;
+        }
+        throw providerError;
       }
-      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-        providerCode = "TIMEOUT";
-      }
-      // No provider response bodies, request bodies, PII or keys in errors/logs.
-      console.error("[asaas-sandbox] provider_error", {
-        method,
-        path: path.split("?")[0],
-        httpStatus,
-        providerCode,
-      });
-      throw new AsaasProviderError(httpStatus, providerCode);
     }
+    throw new AsaasProviderError(null, "NETWORK_ERROR");
   }
 }
