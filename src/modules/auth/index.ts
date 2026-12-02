@@ -12,6 +12,8 @@ export {
   createAdminAccount,
   updateAdminAccount,
   bootstrapAdminAccount,
+  bootstrapPreviewTestAdminAccount,
+  previewTestAdminBootstrapEnabled,
   toAdminAccount,
   toAdminUser,
   type AdminAccountRecord,

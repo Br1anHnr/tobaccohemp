@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AdminAccount, AdminRole, AdminUser } from "@/shared/contracts/admin";
 import { pool, type Db } from "@/shared/server/database";
+import { previewOrigin } from "@/shared/server/preview";
 import { duplicate, missing } from "@/shared/server/validation";
 import { hashAdminPassword } from "./admin-password";
 
@@ -151,6 +152,35 @@ export async function bootstrapAdminAccount(db: Db = pool()): Promise<void> {
   if (await findAdminByEmail(email, db)) return;
   await createAdminAccount(
     { name: "Administrador", email, passwordHash: await hashAdminPassword(password), role: "admin" },
+    db,
+  );
+}
+
+/**
+ * Strictly Preview-only (`sandbox/asaas-preview`) secondary admin provisioning.
+ * Impossible in Production; never disables or modifies existing admin accounts.
+ */
+export function previewTestAdminBootstrapEnabled(): boolean {
+  if (process.env.VERCEL_ENV === "production") return false;
+  if (process.env.VERCEL === "1") {
+    return previewOrigin() !== null && process.env.VERCEL_GIT_COMMIT_REF === "sandbox/asaas-preview";
+  }
+  return process.env.NODE_ENV === "test";
+}
+
+export async function bootstrapPreviewTestAdminAccount(db: Db = pool()): Promise<void> {
+  if (!previewTestAdminBootstrapEnabled()) return;
+  const email = (process.env.PREVIEW_TEST_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  const password = process.env.PREVIEW_TEST_ADMIN_PASSWORD ?? "";
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12) return;
+  if (await findAdminByEmail(email, db)) return;
+  await createAdminAccount(
+    {
+      name: "Admin de Teste (Preview)",
+      email,
+      passwordHash: await hashAdminPassword(password),
+      role: "admin",
+    },
     db,
   );
 }

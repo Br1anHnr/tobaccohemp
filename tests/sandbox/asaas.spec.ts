@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { pool, sandboxPool, closeSandboxPool, hasIsolatedSandboxDatabase } from "../../src/shared/server/database";
 import { ensureSchema, ensureSandboxSchema, migrations } from "../../src/shared/server/migrate";
 import { seedCatalog, LOW_STOCK_AT } from "../../src/shared/server/seed";
-import { signUpCustomer, signInCustomer, requestCustomerPasswordReset, customerSessionCookie, bootstrapAdminAccount, authenticate, sessionCookie } from "../../src/modules/auth";
+import { signUpCustomer, signInCustomer, requestCustomerPasswordReset, customerSessionCookie, bootstrapAdminAccount, bootstrapPreviewTestAdminAccount, previewTestAdminBootstrapEnabled, authenticate, sessionCookie } from "../../src/modules/auth";
 import { deliverPasswordReset, resolvePasswordMailConfig } from "../../src/modules/auth/infrastructure/password-mail";
 import { quoteShipping } from "../../src/modules/orders/domain/shipping";
 import { analyzeDemoCatalog, applyDemoCleanup, restoreDemoCleanup } from "../../scripts/cleanup-demo-catalog.mjs";
@@ -947,6 +947,66 @@ test("Preview-only admin allowlist grants/revokes customer Sandbox access by ID 
     ).toBe(403);
   } finally {
     globalThis.fetch = originalFetch;
+    process.env = saved;
+  }
+});
+
+test("Preview-only secondary admin bootstrap preserves existing accounts, requires strong password, and is blocked in Production", async () => {
+  const saved = { ...process.env };
+  try {
+    process.env.VERCEL = "1";
+    process.env.VERCEL_ENV = "production";
+    process.env.APP_BACKEND_ENABLED = "1";
+    process.env.APP_ORIGIN = "https://tobaccohemp.vercel.app";
+    process.env.PREVIEW_TEST_ADMIN_EMAIL = "blocked-prod-admin@example.test";
+    process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Strong-Production-Ignored-Password123!";
+    expect(previewTestAdminBootstrapEnabled()).toBe(false);
+    await bootstrapPreviewTestAdminAccount();
+    const prodCheck = await pool().query("SELECT 1 FROM admin_accounts WHERE email = $1", [process.env.PREVIEW_TEST_ADMIN_EMAIL]);
+    expect(prodCheck.rows).toHaveLength(0);
+
+    // Preview sandbox/asaas-preview allows provisioning an additional admin account without disabling existing accounts.
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "sandbox/asaas-preview";
+    process.env.PREVIEW_BACKEND_ENABLED = "1";
+    process.env.APP_ORIGIN = "https://sandbox-preview.example.test";
+    expect(previewTestAdminBootstrapEnabled()).toBe(true);
+
+    // Weak password (<12 chars) is ignored.
+    process.env.PREVIEW_TEST_ADMIN_EMAIL = "weak-preview-admin@example.test";
+    process.env.PREVIEW_TEST_ADMIN_PASSWORD = "short";
+    await bootstrapPreviewTestAdminAccount();
+    expect((await pool().query("SELECT 1 FROM admin_accounts WHERE email = $1", [process.env.PREVIEW_TEST_ADMIN_EMAIL])).rows).toHaveLength(0);
+
+    // Strong password provisions the additional admin account cleanly and existing accounts stay active.
+    const existingBefore = await pool().query("SELECT id, active FROM admin_accounts ORDER BY id");
+    process.env.PREVIEW_TEST_ADMIN_EMAIL = "extra-preview-admin@example.test";
+    process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Strong-Preview-Admin-Password-2026!";
+    await bootstrapPreviewTestAdminAccount();
+
+    const auth = await authenticate({
+      email: process.env.PREVIEW_TEST_ADMIN_EMAIL,
+      password: process.env.PREVIEW_TEST_ADMIN_PASSWORD,
+    });
+    expect(auth.user.role).toBe("admin");
+    expect(auth.user.email).toBe("extra-preview-admin@example.test");
+
+    // Existing admin accounts remain untouched and active.
+    const existingAfter = await pool().query(
+      "SELECT id, active FROM admin_accounts WHERE id = ANY($1::text[]) ORDER BY id",
+      [existingBefore.rows.map((r) => r.id)],
+    );
+    expect(existingAfter.rows).toEqual(existingBefore.rows);
+
+    // Re-running with a different password never overwrites the already-created account.
+    process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Different-Password-Should-Not-Reset-2026!";
+    await bootstrapPreviewTestAdminAccount();
+    const stillValid = await authenticate({
+      email: process.env.PREVIEW_TEST_ADMIN_EMAIL,
+      password: "Strong-Preview-Admin-Password-2026!",
+    });
+    expect(stillValid.user.email).toBe("extra-preview-admin@example.test");
+  } finally {
     process.env = saved;
   }
 });

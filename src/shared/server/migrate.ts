@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { pool, sandboxPool } from "./database";
 import { seedCatalog, LOW_STOCK_AT } from "./seed";
-import { bootstrapAdminAccount } from "@/modules/auth";
+import { bootstrapAdminAccount, bootstrapPreviewTestAdminAccount, previewTestAdminBootstrapEnabled } from "@/modules/auth";
 
 interface Migration {
   id: string;
@@ -435,6 +435,17 @@ async function run(db: Pool): Promise<void> {
       if (!adminCheck.rows[0]?.has_admin) {
         await bootstrapAdminAccount(db);
       }
+    }
+  }
+
+  const previewTestEmail = (process.env.PREVIEW_TEST_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  if (previewTestAdminBootstrapEnabled() && previewTestEmail && (process.env.PREVIEW_TEST_ADMIN_PASSWORD ?? "").length >= 12) {
+    const previewCheck = await db.query(
+      "SELECT EXISTS(SELECT 1 FROM admin_accounts WHERE lower(email) = lower($1)) AS has_admin",
+      [previewTestEmail],
+    );
+    if (!previewCheck.rows[0]?.has_admin) {
+      await bootstrapPreviewTestAdminAccount(db);
     }
   }
 }
