@@ -438,14 +438,7 @@ async function run(db: Pool): Promise<void> {
     }
   }
 
-  const previewTestEmail = (process.env.PREVIEW_TEST_ADMIN_EMAIL ?? "").trim().toLowerCase();
-  if (previewTestAdminBootstrapEnabled() && previewTestEmail && (process.env.PREVIEW_TEST_ADMIN_PASSWORD ?? "").length >= 12) {
-    const previewCheck = await db.query(
-      "SELECT EXISTS(SELECT 1 FROM admin_accounts WHERE lower(email) = lower($1)) AS has_admin",
-      [previewTestEmail],
-    );
-    if (!previewCheck.rows[0]?.has_admin) {
-      await bootstrapPreviewTestAdminAccount(db);
-    }
+  if (previewTestAdminBootstrapEnabled()) {
+    await bootstrapPreviewTestAdminAccount(db);
   }
 }

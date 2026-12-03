@@ -168,12 +168,75 @@ export function previewTestAdminBootstrapEnabled(): boolean {
   return process.env.NODE_ENV === "test";
 }
 
-export async function bootstrapPreviewTestAdminAccount(db: Db = pool()): Promise<void> {
-  if (!previewTestAdminBootstrapEnabled()) return;
-  const email = (process.env.PREVIEW_TEST_ADMIN_EMAIL ?? "").trim().toLowerCase();
+export type PreviewAdminBootstrapOutcome =
+  | "disabled"
+  | "not_configured"
+  | "missing_email"
+  | "invalid_email_format"
+  | "missing_password"
+  | "password_too_short"
+  | "existing_active"
+  | "existing_inactive"
+  | "created";
+
+const PREVIEW_ADMIN_MIN_PASSWORD_LENGTH = 12;
+
+function logPreviewBootstrap(
+  outcome: Exclude<PreviewAdminBootstrapOutcome, "disabled" | "not_configured">,
+  extra: Record<string, boolean | number | string> = {},
+): void {
+  // Sanitized telemetry only: never log email, password, hash, or exact password length.
+  console.info("[preview-admin-bootstrap]", JSON.stringify({
+    outcome,
+    minPasswordLength: PREVIEW_ADMIN_MIN_PASSWORD_LENGTH,
+    ...extra,
+  }));
+}
+
+export async function bootstrapPreviewTestAdminAccount(
+  db: Db = pool(),
+): Promise<PreviewAdminBootstrapOutcome> {
+  if (!previewTestAdminBootstrapEnabled()) return "disabled";
+  const rawEmail = process.env.PREVIEW_TEST_ADMIN_EMAIL ?? "";
   const password = process.env.PREVIEW_TEST_ADMIN_PASSWORD ?? "";
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12) return;
-  if (await findAdminByEmail(email, db)) return;
+  if (!rawEmail && !password) return "not_configured";
+
+  const email = rawEmail.trim().toLowerCase();
+  if (!email) {
+    logPreviewBootstrap("missing_email", { hasEmail: false, hasPassword: password.length > 0 });
+    return "missing_email";
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    logPreviewBootstrap("invalid_email_format", { hasEmail: true, emailValid: false });
+    return "invalid_email_format";
+  }
+  if (!password) {
+    logPreviewBootstrap("missing_password", { hasEmail: true, emailValid: true, hasPassword: false });
+    return "missing_password";
+  }
+  if (password.length < PREVIEW_ADMIN_MIN_PASSWORD_LENGTH) {
+    logPreviewBootstrap("password_too_short", {
+      hasEmail: true,
+      emailValid: true,
+      hasPassword: true,
+      passwordMeetsMinLength: false,
+    });
+    return "password_too_short";
+  }
+
+  const existing = await findAdminByEmail(email, db);
+  if (existing) {
+    const outcome = existing.active ? "existing_active" : "existing_inactive";
+    logPreviewBootstrap(outcome, {
+      hasEmail: true,
+      emailValid: true,
+      passwordMeetsMinLength: true,
+      existingActive: existing.active,
+      existingRole: existing.role,
+    });
+    return outcome;
+  }
+
   await createAdminAccount(
     {
       name: "Admin de Teste (Preview)",
@@ -183,4 +246,15 @@ export async function bootstrapPreviewTestAdminAccount(db: Db = pool()): Promise
     },
     db,
   );
+  const counts = await db.query<{ total: number; active: number }>(
+    "SELECT count(*)::int AS total, count(*) FILTER (WHERE active)::int AS active FROM admin_accounts",
+  );
+  logPreviewBootstrap("created", {
+    hasEmail: true,
+    emailValid: true,
+    passwordMeetsMinLength: true,
+    totalAdminAccounts: Number(counts.rows[0]?.total ?? 0),
+    activeAdminAccounts: Number(counts.rows[0]?.active ?? 0),
+  });
+  return "created";
 }

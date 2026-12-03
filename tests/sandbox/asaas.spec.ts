@@ -961,7 +961,7 @@ test("Preview-only secondary admin bootstrap preserves existing accounts, requir
     process.env.PREVIEW_TEST_ADMIN_EMAIL = "blocked-prod-admin@example.test";
     process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Strong-Production-Ignored-Password123!";
     expect(previewTestAdminBootstrapEnabled()).toBe(false);
-    await bootstrapPreviewTestAdminAccount();
+    expect(await bootstrapPreviewTestAdminAccount()).toBe("disabled");
     const prodCheck = await pool().query("SELECT 1 FROM admin_accounts WHERE email = $1", [process.env.PREVIEW_TEST_ADMIN_EMAIL]);
     expect(prodCheck.rows).toHaveLength(0);
 
@@ -972,17 +972,21 @@ test("Preview-only secondary admin bootstrap preserves existing accounts, requir
     process.env.APP_ORIGIN = "https://sandbox-preview.example.test";
     expect(previewTestAdminBootstrapEnabled()).toBe(true);
 
-    // Weak password (<12 chars) is ignored.
+    // Invalid email and weak password (<12 chars) are ignored with sanitized reason codes.
+    process.env.PREVIEW_TEST_ADMIN_EMAIL = "not-an-email";
+    process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Strong-Preview-Admin-Password-2026!";
+    expect(await bootstrapPreviewTestAdminAccount()).toBe("invalid_email_format");
+
     process.env.PREVIEW_TEST_ADMIN_EMAIL = "weak-preview-admin@example.test";
     process.env.PREVIEW_TEST_ADMIN_PASSWORD = "short";
-    await bootstrapPreviewTestAdminAccount();
+    expect(await bootstrapPreviewTestAdminAccount()).toBe("password_too_short");
     expect((await pool().query("SELECT 1 FROM admin_accounts WHERE email = $1", [process.env.PREVIEW_TEST_ADMIN_EMAIL])).rows).toHaveLength(0);
 
     // Strong password provisions the additional admin account cleanly and existing accounts stay active.
     const existingBefore = await pool().query("SELECT id, active FROM admin_accounts ORDER BY id");
     process.env.PREVIEW_TEST_ADMIN_EMAIL = "extra-preview-admin@example.test";
     process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Strong-Preview-Admin-Password-2026!";
-    await bootstrapPreviewTestAdminAccount();
+    expect(await bootstrapPreviewTestAdminAccount()).toBe("created");
 
     const auth = await authenticate({
       email: process.env.PREVIEW_TEST_ADMIN_EMAIL,
@@ -998,14 +1002,17 @@ test("Preview-only secondary admin bootstrap preserves existing accounts, requir
     );
     expect(existingAfter.rows).toEqual(existingBefore.rows);
 
-    // Re-running with a different password never overwrites the already-created account.
+    // Re-running with a different password never overwrites the already-created account and reports existing_active / existing_inactive.
     process.env.PREVIEW_TEST_ADMIN_PASSWORD = "Different-Password-Should-Not-Reset-2026!";
-    await bootstrapPreviewTestAdminAccount();
+    expect(await bootstrapPreviewTestAdminAccount()).toBe("existing_active");
     const stillValid = await authenticate({
       email: process.env.PREVIEW_TEST_ADMIN_EMAIL,
       password: "Strong-Preview-Admin-Password-2026!",
     });
     expect(stillValid.user.email).toBe("extra-preview-admin@example.test");
+
+    await pool().query("UPDATE admin_accounts SET active = false WHERE email = $1", [process.env.PREVIEW_TEST_ADMIN_EMAIL]);
+    expect(await bootstrapPreviewTestAdminAccount()).toBe("existing_inactive");
   } finally {
     process.env = saved;
   }
