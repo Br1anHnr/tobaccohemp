@@ -3,7 +3,7 @@ import type { AdminAccount, AdminRole, AdminUser } from "@/shared/contracts/admi
 import { pool, type Db } from "@/shared/server/database";
 import { previewOrigin } from "@/shared/server/preview";
 import { duplicate, missing } from "@/shared/server/validation";
-import { hashAdminPassword } from "./admin-password";
+import { hashAdminPassword, verifyAdminPassword } from "./admin-password";
 
 export interface AdminAccountRecord {
   id: string;
@@ -227,12 +227,16 @@ export async function bootstrapPreviewTestAdminAccount(
   const existing = await findAdminByEmail(email, db);
   if (existing) {
     const outcome = existing.active ? "existing_active" : "existing_inactive";
+    const configuredPasswordMatchesHash = await verifyAdminPassword(password, existing.passwordHash);
+    const passwordHasEdgeWhitespace = password !== password.trim();
     logPreviewBootstrap(outcome, {
       hasEmail: true,
       emailValid: true,
       passwordMeetsMinLength: true,
       existingActive: existing.active,
       existingRole: existing.role,
+      configuredPasswordMatchesHash,
+      passwordHasEdgeWhitespace,
     });
     return outcome;
   }
